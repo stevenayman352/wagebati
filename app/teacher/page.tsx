@@ -98,17 +98,38 @@ async function loadTeacherDashboard(profileId: string, role: string) {
       .range(range.from, range.to)
   );
 
-  const conversationIds = convRows
+  const [classesRes, assignmentsRes] = await Promise.all([classesQuery, assignmentsQuery]);
+
+  const rows = (assignmentsRes.data ?? []) as unknown as Row[];
+  const conversations = convRows.filter((c) => {
+    const a = c.assignment;
+    if (classIds && (!a?.class_id || !classIds.includes(a.class_id))) return false;
+    return true;
+  });
+
+  const nowMs = Date.now();
+  const activeStatusByAssignment = new Map<string, boolean>();
+  for (const c of conversations) {
+    const aid = c.assignment?.id;
+    if (!aid) continue;
+    if (c.status === "active") activeStatusByAssignment.set(aid, true);
+    else if (!activeStatusByAssignment.has(aid)) activeStatusByAssignment.set(aid, false);
+  }
+  const activeRows = rows.filter((r) => {
+    if (r.status !== "published") return false;
+    if (r.due_at !== null && new Date(r.due_at).getTime() < nowMs) return false;
+    if (activeStatusByAssignment.get(r.id) === false) return false;
+    return true;
+  });
+  const activeAssignmentIds = new Set(activeRows.map((r) => r.id));
+  const conversationIds = conversations
     .filter((c) => {
-      const a = c.assignment;
-      if (classIds && (!a?.class_id || !classIds.includes(a.class_id))) return false;
-      return true;
+      const aid = c.assignment?.id;
+      return Boolean(aid && activeAssignmentIds.has(aid));
     })
     .map((c) => c.id);
 
-  const [classesRes, assignmentsRes, submittedIds, gradedIds, chatActive] = await Promise.all([
-    classesQuery,
-    assignmentsQuery,
+  const [submittedIds, gradedIds, chatActive] = await Promise.all([
     conversationIds.length
       ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
           supabase
@@ -135,12 +156,13 @@ async function loadTeacherDashboard(profileId: string, role: string) {
   return {
     classTeacherIds: classIds,
     classes: classesRes.data ?? [],
-    conversations: convRows,
-    assignments: assignmentsRes.data ?? [],
+    conversations,
+    assignments: rows,
     enrollments: enrollRes.data ?? [],
     submittedIds: submittedIds.map((s) => s.conversation_id),
     gradedIds: gradedIds.map((g) => g.conversation_id),
-    chatActivityIds: [...chatActive]
+    chatActivityIds: [...chatActive],
+    nowMs
   };
 }
 
@@ -194,20 +216,9 @@ export default async function TeacherPage({
 
   const classIds = data.classTeacherIds;
 
-  const inScope = classIds
-    ? (ids: string[]) => ids.some((id) => (classIds as string[]).includes(id))
-    : () => true;
-
-  // eslint-disable-next-line react-hooks/purity
-  const nowMs = Date.now();
-
-  const conversations = (data.conversations as DashboardConversation[]).filter((c) => {
-    const a = c.assignment;
-    if (!a?.class_id || !inScope([a.class_id])) return false;
-    return true;
-  });
+  const nowMs = data.nowMs;
+  const conversations = data.conversations as DashboardConversation[];
   const classes = data.classes as { id: string; name: string; grade_label: string }[];
-
   const rows = data.assignments as unknown as Row[];
 
   const activeStatusByAssignment = new Map<string, boolean>();

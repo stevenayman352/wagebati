@@ -5,7 +5,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { NotificationGate } from "@/components/notification-gate";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { conversationIdsNeedingMessageScan, fetchStudentChatActivity } from "@/lib/assignment-activity";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import {
   computeAssignmentStatus,
@@ -72,7 +72,7 @@ async function loadStudentDashboard(studentId: string) {
   ]);
   const rows = (convRes.data ?? []) as unknown as Row[];
 
-  const conversationIds = rows.map((r) => r.id);
+  const conversationIds = conversationIdsNeedingMessageScan(rows);
   const chatActive = await fetchStudentChatActivity(supabase, conversationIds);
 
   // Plain record rather than a Map: the loader is cached and the value has to

@@ -6,7 +6,7 @@ import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { BarChart3 } from "lucide-react";
 import { BackButton } from "@/components/back-button";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { conversationIdsNeedingMessageScan, fetchStudentChatActivity } from "@/lib/assignment-activity";
 import {
   homeworkStudentStatuses,
   statusTotals,
@@ -137,34 +137,40 @@ async function loadTeacherStatistics(profileId: string, role: string) {
     }
   }
 
-  const conversationIds = conversations.map((c) => c.id);
-  // All three depend only on the conversation ids, so they share one round trip.
-  // The ids are chunked: their list is part of the request URL and a few
-  // thousand UUIDs overflow it (PostgREST answers 400 Bad Request), while the
-  // rows themselves are paged past the per-request max-rows cap.
-  const [submittedIds, gradedIds, chatActive] = await Promise.all([
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
-            .from("submissions")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
-            .order("id")
-            .range(range.from, range.to)
-        )
-      : Promise.resolve([] as { conversation_id: string }[]),
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
-            .from("grades")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
-            .order("id")
-            .range(range.from, range.to)
-        )
-      : Promise.resolve([] as { conversation_id: string }[]),
-    fetchStudentChatActivity(supabase, conversationIds)
-  ]);
+  const submissionRows = assignmentIds.length
+    ? await fetchAllInChunks<{ conversation_id: string }>(assignmentIds, (chunk, range) =>
+        supabase
+          .from("submissions")
+          .select("conversation_id")
+          .in("assignment_id", chunk)
+          .order("id")
+          .range(range.from, range.to)
+      )
+    : [];
+  const submittedSet = new Set(submissionRows.map((s) => s.conversation_id));
+
+  const conversationsForGrades = conversations.filter((c) => !submittedSet.has(c.id));
+  const gradeConversationIds = conversationsForGrades.map((c) => c.id);
+  const gradedRows = gradeConversationIds.length
+    ? await fetchAllInChunks<{ conversation_id: string }>(gradeConversationIds, (chunk, range) =>
+        supabase
+          .from("grades")
+          .select("conversation_id")
+          .in("conversation_id", chunk)
+          .order("id")
+          .range(range.from, range.to)
+      )
+    : [];
+  const gradedSet = new Set(gradedRows.map((g) => g.conversation_id));
+
+  const messageScanConversationIds = conversationIdsNeedingMessageScan(
+    conversationsForGrades.map((c) => ({
+      id: c.id,
+      grades: { grade: gradedSet.has(c.id) ? 1 : null },
+      submissions: [{ count: submittedSet.has(c.id) ? 1 : 0 }]
+    }))
+  );
+  const chatActive = await fetchStudentChatActivity(supabase, messageScanConversationIds);
 
   return {
     assignments,
@@ -172,8 +178,8 @@ async function loadTeacherStatistics(profileId: string, role: string) {
     teacherByClass,
     enrolledByClass,
     profiles,
-    submittedIds: submittedIds.map((s) => s.conversation_id),
-    gradedIds: gradedIds.map((g) => g.conversation_id),
+    submittedIds: [...submittedSet],
+    gradedIds: [...gradedSet],
     chatActivityIds: [...chatActive]
   };
 }

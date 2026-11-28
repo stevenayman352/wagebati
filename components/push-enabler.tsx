@@ -33,16 +33,16 @@ export function PushEnabler() {
   const [status, setStatus] = useState<Status>("checking");
   const [error, setError] = useState<string | null>(null);
 
-  async function repairSubscription(registration: ServiceWorkerRegistration) {
+  async function repairSubscription(registration: ServiceWorkerRegistration, knownPublicKey?: string) {
     const existing = await registration.pushManager.getSubscription();
     if (existing) await existing.unsubscribe().catch(() => {});
     const permission =
       Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (permission !== "granted") throw new Error("تم رفض الإذن.");
-    const publicKey = await getVapidPublicKeyAction();
+    if (permission !== "granted") throw new Error("�?�? �?�?�? �?�?�?���?.");
+    const publicKey = knownPublicKey || await getVapidPublicKeyAction();
     const keyBytes = urlBase64ToUint8Array(publicKey);
     if (keyBytes.length !== 65 || keyBytes[0] !== 4) {
-      throw new Error("مفتاح الدفع غير صالح.");
+      throw new Error("�?�?�?�?�? �?�?�?�?�? �?�?�? ���?�?�?.");
     }
     const subscription = await subscribeWithRetry(registration, keyBytes.slice().buffer);
     await persist(subscription, publicKey);
@@ -65,7 +65,7 @@ export function PushEnabler() {
         setStatus("done");
         return;
       }
-      await repairSubscription(registration);
+      await repairSubscription(registration, currentKey);
       setStatus("done");
     } catch (err) {
       console.error(err);
@@ -134,26 +134,25 @@ export function PushEnabler() {
         return;
       }
       try {
-        void getVapidPublicKeyAction().catch(() => {});
-        const currentKey = await getVapidPublicKeyAction();
         const registration = await navigator.serviceWorker.getRegistration("/sw.js");
-        if (registration) {
-          const existing = await registration.pushManager.getSubscription();
-          if (!existing) {
-            if (active) setStatus("idle");
-            return;
-          }
-          const saved = await getMyPushSubscriptionAction();
-          if (saved.ok && saved.endpoint === existing.endpoint && saved.vapidKey === currentKey) {
-            if (active) setStatus("done");
-            return;
-          }
-          if (Notification.permission === "granted") {
-            await repairSubscription(registration);
-            if (active) setStatus("done");
-          } else if (active) {
-            setStatus("idle");
-          }
+        if (!registration) {
+          if (active) setStatus("idle");
+          return;
+        }
+        const existing = await registration.pushManager.getSubscription();
+        if (!existing) {
+          if (active) setStatus("idle");
+          return;
+        }
+        const currentKey = await getVapidPublicKeyAction();
+        const saved = await getMyPushSubscriptionAction();
+        if (saved.ok && saved.endpoint === existing.endpoint && saved.vapidKey === currentKey) {
+          if (active) setStatus("done");
+          return;
+        }
+        if (Notification.permission === "granted") {
+          await repairSubscription(registration, currentKey);
+          if (active) setStatus("done");
         } else if (active) {
           setStatus("idle");
         }

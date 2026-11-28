@@ -82,7 +82,19 @@ export async function loadStudentSupportThread(profile: Profile): Promise<Suppor
     .maybeSingle();
 
   if (!thread) return null;
-  return loadSupportThreadForProfile(thread as SupportThreadRow, profile.id);
+
+  const { data: rows } = await supabase
+    .from("support_messages")
+    .select(SUPPORT_MESSAGE_COLUMNS)
+    .eq("thread_id", (thread as SupportThreadRow).id)
+    .order("created_at")
+    .limit(1000);
+
+  return buildPayload(
+    thread as SupportThreadRow,
+    (rows ?? []) as unknown as SupportMessageRow[],
+    profile.id
+  );
 }
 
 export async function loadSupportThreadForProfile(

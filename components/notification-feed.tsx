@@ -96,7 +96,7 @@ export function NotificationFeed({ userId, initial, initialUnread }: { userId: s
                 <span className="font-semibold">{n.title}</span>
                 <span className="text-xs text-muted-foreground">{formatDate(n.created_at)}</span>
               </div>
-              {n.body ? <p className="mt-1 text-sm text-muted-foreground">{n.body}</p> : null}
+              {n.body ? <p className="mt-1 whitespace-pre-line text-sm text-muted-foreground">{n.body}</p> : null}
             </div>
             {n.is_read ? null : <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="غير مقروء" />}
           </div>
@@ -105,6 +105,7 @@ export function NotificationFeed({ userId, initial, initialUnread }: { userId: s
           <Link
             key={n.id}
             href={n.href}
+            prefetch={false}
             className="rounded-lg border bg-card transition-colors hover:bg-muted"
             onClick={() => markOne(n)}
           >
