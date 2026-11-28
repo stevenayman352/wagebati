@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,7 @@ import { deletePushSubscriptionAction, getMyPushSubscriptionAction, getVapidPubl
 
 type Status = "checking" | "unsupported" | "idle" | "granting" | "done" | "denied" | "failed" | "need-install";
 
-const LOCK = "🔔";
+const LOCK = "≡ا¤¤";
 
 function isIOS() {
   if (typeof navigator === "undefined") return false;
@@ -33,16 +33,16 @@ export function PushEnabler() {
   const [status, setStatus] = useState<Status>("checking");
   const [error, setError] = useState<string | null>(null);
 
-  async function repairSubscription(registration: ServiceWorkerRegistration) {
+  async function repairSubscription(registration: ServiceWorkerRegistration, knownPublicKey?: string) {
     const existing = await registration.pushManager.getSubscription();
     if (existing) await existing.unsubscribe().catch(() => {});
     const permission =
       Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (permission !== "granted") throw new Error("تم رفض الإذن.");
-    const publicKey = await getVapidPublicKeyAction();
+    if (permission !== "granted") throw new Error("ي┐╜?ي┐╜? ي┐╜?ي┐╜?ي┐╜? ي┐╜?ي┐╜?ي┐╜?ي┐╜ي┐╜ي┐╜?.");
+    const publicKey = knownPublicKey || await getVapidPublicKeyAction();
     const keyBytes = urlBase64ToUint8Array(publicKey);
     if (keyBytes.length !== 65 || keyBytes[0] !== 4) {
-      throw new Error("مفتاح الدفع غير صالح.");
+      throw new Error("ي┐╜?ي┐╜?ي┐╜?ي┐╜?ي┐╜? ي┐╜?ي┐╜?ي┐╜?ي┐╜?ي┐╜? ي┐╜?ي┐╜?ي┐╜? ي┐╜ي┐╜ي┐╜?ي┐╜?ي┐╜?.");
     }
     const subscription = await subscribeWithRetry(registration, keyBytes.slice().buffer);
     await persist(subscription, publicKey);
@@ -65,12 +65,12 @@ export function PushEnabler() {
         setStatus("done");
         return;
       }
-      await repairSubscription(registration);
+      await repairSubscription(registration, currentKey);
       setStatus("done");
     } catch (err) {
       console.error(err);
       setStatus("failed");
-      setError(err instanceof Error ? err.message : "تعذر تفعيل الإشعارات.");
+      setError(err instanceof Error ? err.message : "╪ز╪╣╪░╪▒ ╪ز┘╪╣┘è┘ ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز.");
     }
   }
 
@@ -94,7 +94,7 @@ export function PushEnabler() {
         }
       }
     }
-    throw new Error("تعذر الاشتراك في خدمة الدفع.");
+    throw new Error("╪ز╪╣╪░╪▒ ╪د┘╪د╪┤╪ز╪▒╪د┘â ┘┘è ╪«╪»┘à╪ر ╪د┘╪»┘╪╣.");
   }
 
   async function persist(subscription: PushSubscription, vapidKey: string) {
@@ -134,26 +134,25 @@ export function PushEnabler() {
         return;
       }
       try {
-        void getVapidPublicKeyAction().catch(() => {});
-        const currentKey = await getVapidPublicKeyAction();
         const registration = await navigator.serviceWorker.getRegistration("/sw.js");
-        if (registration) {
-          const existing = await registration.pushManager.getSubscription();
-          if (!existing) {
-            if (active) setStatus("idle");
-            return;
-          }
-          const saved = await getMyPushSubscriptionAction();
-          if (saved.ok && saved.endpoint === existing.endpoint && saved.vapidKey === currentKey) {
-            if (active) setStatus("done");
-            return;
-          }
-          if (Notification.permission === "granted") {
-            await repairSubscription(registration);
-            if (active) setStatus("done");
-          } else if (active) {
-            setStatus("idle");
-          }
+        if (!registration) {
+          if (active) setStatus("idle");
+          return;
+        }
+        const existing = await registration.pushManager.getSubscription();
+        if (!existing) {
+          if (active) setStatus("idle");
+          return;
+        }
+        const currentKey = await getVapidPublicKeyAction();
+        const saved = await getMyPushSubscriptionAction();
+        if (saved.ok && saved.endpoint === existing.endpoint && saved.vapidKey === currentKey) {
+          if (active) setStatus("done");
+          return;
+        }
+        if (Notification.permission === "granted") {
+          await repairSubscription(registration, currentKey);
+          if (active) setStatus("done");
         } else if (active) {
           setStatus("idle");
         }
@@ -176,29 +175,29 @@ export function PushEnabler() {
           {LOCK}
         </span>
         <div>
-          <p className="font-medium">الإشعارات الفورية</p>
+          <p className="font-medium">╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز ╪د┘┘┘ê╪▒┘è╪ر</p>
           <p className="text-sm text-muted-foreground">
             {status === "done"
-              ? "مفعلة — ستظهر التنبيهات حتى عند إغلاق التطبيق."
+              ? "┘à┘╪╣┘╪ر ظ¤ ╪│╪ز╪╕┘ç╪▒ ╪د┘╪ز┘╪ذ┘è┘ç╪د╪ز ╪ص╪ز┘ë ╪╣┘╪» ╪ح╪║┘╪د┘é ╪د┘╪ز╪╖╪ذ┘è┘é."
               : status === "denied"
-                ? "تم رفض الإذن من المتصفح. فعّله من إعدادات الموقع."
+                ? "╪ز┘à ╪▒┘╪╢ ╪د┘╪ح╪░┘ ┘à┘ ╪د┘┘à╪ز╪╡┘╪ص. ┘╪╣┘ّ┘┘ç ┘à┘ ╪ح╪╣╪»╪د╪»╪د╪ز ╪د┘┘à┘ê┘é╪╣."
                 : status === "need-install"
-                  ? "فعّل الإشعارات من تطبيق واجباتي المثبّت على الشاشة الرئيسية."
+                  ? "┘╪╣┘ّ┘ ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز ┘à┘ ╪ز╪╖╪ذ┘è┘é ┘ê╪د╪ش╪ذ╪د╪ز┘è ╪د┘┘à╪س╪ذ┘ّ╪ز ╪╣┘┘ë ╪د┘╪┤╪د╪┤╪ر ╪د┘╪▒╪خ┘è╪│┘è╪ر."
                   : status === "unsupported"
-                    ? "لا يدعم متصفحك الإشعارات الفورية."
+                    ? "┘╪د ┘è╪»╪╣┘à ┘à╪ز╪╡┘╪ص┘â ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز ╪د┘┘┘ê╪▒┘è╪ر."
                     : status === "failed"
-                      ? `تعذر التفعيل. ${error ?? ""}`
-                      : "فعّل الإشعارات لتصلك التنبيهات على هذا الجهاز."}
+                      ? `╪ز╪╣╪░╪▒ ╪د┘╪ز┘╪╣┘è┘. ${error ?? ""}`
+                      : "┘╪╣┘ّ┘ ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز ┘╪ز╪╡┘┘â ╪د┘╪ز┘╪ذ┘è┘ç╪د╪ز ╪╣┘┘ë ┘ç╪░╪د ╪د┘╪ش┘ç╪د╪▓."}
           </p>
         </div>
       </div>
       {status === "done" ? (
         <Button type="button" variant="outline" size="sm" onClick={() => void disable()}>
-          إيقاف
+          ╪ح┘è┘é╪د┘
         </Button>
       ) : status === "unsupported" || status === "denied" || status === "need-install" ? null : (
         <Button type="button" size="sm" onClick={() => void enable()} disabled={status === "granting"}>
-          {status === "granting" ? "جارٍ التفعيل..." : "تفعيل الإشعارات"}
+          {status === "granting" ? "╪ش╪د╪▒┘ ╪د┘╪ز┘╪╣┘è┘..." : "╪ز┘╪╣┘è┘ ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز"}
         </Button>
       )}
     </section>

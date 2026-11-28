@@ -45,13 +45,41 @@ describe("fetchAll (PostgREST max-rows pagination)", () => {
       fetchAll<number>(() => Promise.resolve({ data: null, error: { message: "boom" } }))
     ).rejects.toThrow("boom");
   });
+
+  it("fetches the remaining pages in parallel when the count is known", async () => {
+    const rows = Array.from({ length: 1750 }, (_, i) => i);
+    const ranges: { from: number; to: number }[] = [];
+    const endpoint = {
+      build: (range: { from: number; to: number }) => {
+        ranges.push(range);
+        return Promise.resolve({
+          data: rows.slice(range.from, range.to + 1),
+          error: null,
+          count: rows.length
+        });
+      }
+    };
+    const result = await fetchAll<number>(endpoint.build, 500);
+    expect(result).toEqual(rows);
+    // One first page, then the other three at once.
+    expect(ranges).toHaveLength(4);
+    expect(ranges[0]).toEqual({ from: 0, to: 499 });
+    expect(ranges.slice(1).map((r) => r.from).sort((a, b) => a - b)).toEqual([500, 1000, 1500]);
+  });
+
+  it("refuses to return a short result when the server caps the page", async () => {
+    const endpoint = {
+      build: () => Promise.resolve({ data: [1, 2, 3], error: null, count: 100 })
+    };
+    await expect(fetchAll<number>(endpoint.build, 500)).rejects.toThrow(/expected 100 rows/);
+  });
 });
 
 describe("chunkIds", () => {
   it("splits an id list into URL-sized groups", () => {
-    const ids = Array.from({ length: 250 }, (_, i) => `id-${i}`);
+    const ids = Array.from({ length: ID_CHUNK_SIZE * 2 + 50 }, (_, i) => `id-${i}`);
     const chunks = chunkIds(ids);
-    expect(chunks.map((c) => c.length)).toEqual([100, 100, 50]);
+    expect(chunks.map((c) => c.length)).toEqual([ID_CHUNK_SIZE, ID_CHUNK_SIZE, 50]);
     expect(chunks.flat()).toEqual(ids);
   });
 
@@ -61,21 +89,21 @@ describe("chunkIds", () => {
 
   it("keeps a real id filter under the gateway URL limit", () => {
     // 1086 UUIDs in one `in()` filter is ~40 KB of URL and answered
-    // 400 Bad Request; 100 UUIDs is ~3.7 KB, which the gateway accepts.
+    // 400 Bad Request; the chunk size has to keep the request line under 8 KB.
     expect(ID_CHUNK_SIZE * 37).toBeLessThan(8 * 1024);
   });
 });
 
 describe("fetchAllInChunks", () => {
   it("queries every chunk, pages each one, and concatenates in order", async () => {
-    const ids = Array.from({ length: 250 }, (_, i) => `id-${i}`);
+    const ids = Array.from({ length: ID_CHUNK_SIZE * 2 + 50 }, (_, i) => `id-${i}`);
     const seen: string[][] = [];
     const result = await fetchAllInChunks<{ conversation_id: string }>(ids, (chunk, range) => {
       seen.push(chunk);
       const rows = chunk.map((id) => ({ conversation_id: id }));
       return Promise.resolve({ data: rows.slice(range.from, range.to + 1), error: null });
     });
-    expect(seen.map((c) => c.length)).toEqual([100, 100, 50]);
+    expect(seen.map((c) => c.length)).toEqual([ID_CHUNK_SIZE, ID_CHUNK_SIZE, 50]);
     expect(result).toEqual(ids.map((id) => ({ conversation_id: id })));
   });
 

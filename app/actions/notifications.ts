@@ -1,8 +1,9 @@
-"use server";
+﻿"use server";
 
 import { revalidatePath, updateTag } from "next/cache";
 import { getCurrentProfile } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { sanitizeActionErrorMessage } from "@/lib/action-error";
 import type { ActionState } from "@/lib/types";
 
 function invalidateNotificationCaches(role: string, userId: string) {
@@ -33,7 +34,7 @@ export async function markNotificationReadAction(formData: FormData) {
 export async function markAllNotificationsReadAction(_: ActionState, formData: FormData): Promise<ActionState> {
   void formData;
   const profile = await getCurrentProfile();
-  if (!profile) return { ok: false, message: "غير مصرح." };
+  if (!profile) return { ok: false, message: "╪║┘è╪▒ ┘à╪╡╪▒╪ص." };
 
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase
@@ -42,7 +43,7 @@ export async function markAllNotificationsReadAction(_: ActionState, formData: F
     .eq("user_id", profile.id)
     .eq("is_read", false);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("notifications.markAllRead", error, "╪ز╪╣╪░╪▒ ╪ز╪ص╪»┘è╪س ╪د┘╪ح╪┤╪╣╪د╪▒╪د╪ز.") };
   invalidateNotificationCaches(profile.role, profile.id);
   revalidatePath("/notifications");
   revalidatePath(profile.role === "admin" ? "/admin" : profile.role === "teacher" ? "/teacher" : "/student");

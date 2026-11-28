@@ -1,4 +1,4 @@
-import { cacheLife, cacheTag } from "next/cache";
+﻿import { cacheLife, cacheTag } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -6,7 +6,7 @@ import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { BarChart3 } from "lucide-react";
 import { BackButton } from "@/components/back-button";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { conversationIdsNeedingMessageScan, fetchStudentChatActivity } from "@/lib/assignment-activity";
 import {
   homeworkStudentStatuses,
   statusTotals,
@@ -73,8 +73,8 @@ async function loadTeacherStatistics(profileId: string, role: string) {
   ];
   const assignmentIds = assignments.map((a) => a.id);
 
-  // Both reads are independent of each other — one is keyed by the assignments'
-  // class ids, the other by their own ids — so they run concurrently rather
+  // Both reads are independent of each other ظ¤ one is keyed by the assignments'
+  // class ids, the other by their own ids ظ¤ so they run concurrently rather
   // than as two sequential round trips.
   // Conversations are paged: their table outgrew the PostgREST per-request
   // max-rows cap (this project answers 200 OK while dropping rows past 1000).
@@ -115,7 +115,7 @@ async function loadTeacherStatistics(profileId: string, role: string) {
   }
 
   // Current enrollment per class (the homework's real students) and a
-  // student → profile map so students without a conversation row still have a
+  // student ظْ profile map so students without a conversation row still have a
   // name and code on the statistics page.
   const enrolledByClass: Record<string, string[]> = {};
   const profiles: Record<string, { name: string; code: string }> = {};
@@ -137,34 +137,40 @@ async function loadTeacherStatistics(profileId: string, role: string) {
     }
   }
 
-  const conversationIds = conversations.map((c) => c.id);
-  // All three depend only on the conversation ids, so they share one round trip.
-  // The ids are chunked: their list is part of the request URL and a few
-  // thousand UUIDs overflow it (PostgREST answers 400 Bad Request), while the
-  // rows themselves are paged past the per-request max-rows cap.
-  const [submittedIds, gradedIds, chatActive] = await Promise.all([
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
-            .from("submissions")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
-            .order("id")
-            .range(range.from, range.to)
-        )
-      : Promise.resolve([] as { conversation_id: string }[]),
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
-            .from("grades")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
-            .order("id")
-            .range(range.from, range.to)
-        )
-      : Promise.resolve([] as { conversation_id: string }[]),
-    fetchStudentChatActivity(supabase, conversationIds)
-  ]);
+  const submissionRows = assignmentIds.length
+    ? await fetchAllInChunks<{ conversation_id: string }>(assignmentIds, (chunk, range) =>
+        supabase
+          .from("submissions")
+          .select("conversation_id")
+          .in("assignment_id", chunk)
+          .order("id")
+          .range(range.from, range.to)
+      )
+    : [];
+  const submittedSet = new Set(submissionRows.map((s) => s.conversation_id));
+
+  const conversationsForGrades = conversations.filter((c) => !submittedSet.has(c.id));
+  const gradeConversationIds = conversationsForGrades.map((c) => c.id);
+  const gradedRows = gradeConversationIds.length
+    ? await fetchAllInChunks<{ conversation_id: string }>(gradeConversationIds, (chunk, range) =>
+        supabase
+          .from("grades")
+          .select("conversation_id")
+          .in("conversation_id", chunk)
+          .order("id")
+          .range(range.from, range.to)
+      )
+    : [];
+  const gradedSet = new Set(gradedRows.map((g) => g.conversation_id));
+
+  const messageScanConversationIds = conversationIdsNeedingMessageScan(
+    conversationsForGrades.map((c) => ({
+      id: c.id,
+      grades: { grade: gradedSet.has(c.id) ? 1 : null },
+      submissions: [{ count: submittedSet.has(c.id) ? 1 : 0 }]
+    }))
+  );
+  const chatActive = await fetchStudentChatActivity(supabase, messageScanConversationIds);
 
   return {
     assignments,
@@ -172,8 +178,8 @@ async function loadTeacherStatistics(profileId: string, role: string) {
     teacherByClass,
     enrolledByClass,
     profiles,
-    submittedIds: submittedIds.map((s) => s.conversation_id),
-    gradedIds: gradedIds.map((g) => g.conversation_id),
+    submittedIds: [...submittedSet],
+    gradedIds: [...gradedSet],
     chatActivityIds: [...chatActive]
   };
 }
@@ -238,7 +244,7 @@ export default async function TeacherStatisticsPage() {
       const profile = profileByStudent.get(entry.studentId);
       students[entry.statusKey].push({
         id: entry.studentId,
-        name: profile?.name ?? "طالب",
+        name: profile?.name ?? "╪╖╪د┘╪ذ",
         code: profile?.code ?? "",
         conversationId: entry.conversationId,
         href: entry.conversationId
@@ -272,8 +278,8 @@ export default async function TeacherStatisticsPage() {
               <BarChart3 className="size-5 text-primary" />
             </span>
             <div>
-              <h1 className="text-[var(--text-h1)] font-extrabold">إحصائيات الواجبات</h1>
-              <p className="mt-0.5 text-sm text-muted-foreground">كل واجب، وأسماء طلابه حسب الحالة</p>
+              <h1 className="text-[var(--text-h1)] font-extrabold">╪ح╪ص╪╡╪د╪خ┘è╪د╪ز ╪د┘┘ê╪د╪ش╪ذ╪د╪ز</h1>
+              <p className="mt-0.5 text-sm text-muted-foreground">┘â┘ ┘ê╪د╪ش╪ذ╪î ┘ê╪ث╪│┘à╪د╪ة ╪╖┘╪د╪ذ┘ç ╪ص╪│╪ذ ╪د┘╪ص╪د┘╪ر</p>
             </div>
           </div>
           <BackButton fallbackHref="/teacher" />

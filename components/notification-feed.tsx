@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -19,16 +19,16 @@ export type NotificationRow = {
 };
 
 const TYPE_LABEL: Record<string, string> = {
-  grade: "درجة",
-  grade_recorded: "درجة",
-  revision: "مراجعة",
-  closed: "إغلاق",
-  reopened: "إعادة فتح",
-  submission: "حل جديد",
-  message: "رسالة",
-  new_assignment: "واجب جديد",
-  due_today: "استحقاق اليوم",
-  due_tomorrow: "استحقاق غدًا"
+  grade: "╪»╪▒╪ش╪ر",
+  grade_recorded: "╪»╪▒╪ش╪ر",
+  revision: "┘à╪▒╪د╪ش╪╣╪ر",
+  closed: "╪ح╪║┘╪د┘é",
+  reopened: "╪ح╪╣╪د╪»╪ر ┘╪ز╪ص",
+  submission: "╪ص┘ ╪ش╪»┘è╪»",
+  message: "╪▒╪│╪د┘╪ر",
+  new_assignment: "┘ê╪د╪ش╪ذ ╪ش╪»┘è╪»",
+  due_today: "╪د╪│╪ز╪ص┘é╪د┘é ╪د┘┘è┘ê┘à",
+  due_tomorrow: "╪د╪│╪ز╪ص┘é╪د┘é ╪║╪»┘ï╪د"
 };
 
 function formatDate(value: string) {
@@ -71,7 +71,7 @@ export function NotificationFeed({ userId, initial, initialUnread }: { userId: s
   return (
     <div className="grid gap-3">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{unread > 0 ? `${unread} إشعار غير مقروء` : "لا توجد إشعارات غير مقروءة."}</p>
+        <p className="text-sm text-muted-foreground">{unread > 0 ? `${unread} ╪ح╪┤╪╣╪د╪▒ ╪║┘è╪▒ ┘à┘é╪▒┘ê╪ة` : "┘╪د ╪ز┘ê╪ش╪» ╪ح╪┤╪╣╪د╪▒╪د╪ز ╪║┘è╪▒ ┘à┘é╪▒┘ê╪ة╪ر."}</p>
         <form
           action={(fd: FormData) => {
             void markAllNotificationsReadAction({ ok: false, message: "" }, fd);
@@ -80,12 +80,12 @@ export function NotificationFeed({ userId, initial, initialUnread }: { userId: s
           }}
         >
           <Button type="submit" variant="outline" size="sm" disabled={unread === 0}>
-            تحديد الكل مقروءًا
+            ╪ز╪ص╪»┘è╪» ╪د┘┘â┘ ┘à┘é╪▒┘ê╪ة┘ï╪د
           </Button>
         </form>
       </div>
 
-      {items.length === 0 ? <p className="text-muted-foreground">لا توجد إشعارات بعد.</p> : null}
+      {items.length === 0 ? <p className="text-muted-foreground">┘╪د ╪ز┘ê╪ش╪» ╪ح╪┤╪╣╪د╪▒╪د╪ز ╪ذ╪╣╪».</p> : null}
 
       {items.map((n) => {
         const inner = (
@@ -96,15 +96,16 @@ export function NotificationFeed({ userId, initial, initialUnread }: { userId: s
                 <span className="font-semibold">{n.title}</span>
                 <span className="text-xs text-muted-foreground">{formatDate(n.created_at)}</span>
               </div>
-              {n.body ? <p className="mt-1 text-sm text-muted-foreground">{n.body}</p> : null}
+              {n.body ? <p className="mt-1 whitespace-pre-line text-sm text-muted-foreground">{n.body}</p> : null}
             </div>
-            {n.is_read ? null : <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="غير مقروء" />}
+            {n.is_read ? null : <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="╪║┘è╪▒ ┘à┘é╪▒┘ê╪ة" />}
           </div>
         );
         return n.href ? (
           <Link
             key={n.id}
             href={n.href}
+            prefetch={false}
             className="rounded-lg border bg-card transition-colors hover:bg-muted"
             onClick={() => markOne(n)}
           >

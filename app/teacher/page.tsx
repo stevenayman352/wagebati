@@ -1,4 +1,4 @@
-import Link from "next/link";
+﻿import Link from "next/link";
 import { cacheLife, cacheTag } from "next/cache";
 import { ActionForm } from "@/components/action-form";
 import { LogoutButton } from "@/components/logout-button";
@@ -98,17 +98,38 @@ async function loadTeacherDashboard(profileId: string, role: string) {
       .range(range.from, range.to)
   );
 
-  const conversationIds = convRows
+  const [classesRes, assignmentsRes] = await Promise.all([classesQuery, assignmentsQuery]);
+
+  const rows = (assignmentsRes.data ?? []) as unknown as Row[];
+  const conversations = convRows.filter((c) => {
+    const a = c.assignment;
+    if (classIds && (!a?.class_id || !classIds.includes(a.class_id))) return false;
+    return true;
+  });
+
+  const nowMs = Date.now();
+  const activeStatusByAssignment = new Map<string, boolean>();
+  for (const c of conversations) {
+    const aid = c.assignment?.id;
+    if (!aid) continue;
+    if (c.status === "active") activeStatusByAssignment.set(aid, true);
+    else if (!activeStatusByAssignment.has(aid)) activeStatusByAssignment.set(aid, false);
+  }
+  const activeRows = rows.filter((r) => {
+    if (r.status !== "published") return false;
+    if (r.due_at !== null && new Date(r.due_at).getTime() < nowMs) return false;
+    if (activeStatusByAssignment.get(r.id) === false) return false;
+    return true;
+  });
+  const activeAssignmentIds = new Set(activeRows.map((r) => r.id));
+  const conversationIds = conversations
     .filter((c) => {
-      const a = c.assignment;
-      if (classIds && (!a?.class_id || !classIds.includes(a.class_id))) return false;
-      return true;
+      const aid = c.assignment?.id;
+      return Boolean(aid && activeAssignmentIds.has(aid));
     })
     .map((c) => c.id);
 
-  const [classesRes, assignmentsRes, submittedIds, gradedIds, chatActive] = await Promise.all([
-    classesQuery,
-    assignmentsQuery,
+  const [submittedIds, gradedIds, chatActive] = await Promise.all([
     conversationIds.length
       ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
           supabase
@@ -135,12 +156,13 @@ async function loadTeacherDashboard(profileId: string, role: string) {
   return {
     classTeacherIds: classIds,
     classes: classesRes.data ?? [],
-    conversations: convRows,
-    assignments: assignmentsRes.data ?? [],
+    conversations,
+    assignments: rows,
     enrollments: enrollRes.data ?? [],
     submittedIds: submittedIds.map((s) => s.conversation_id),
     gradedIds: gradedIds.map((g) => g.conversation_id),
-    chatActivityIds: [...chatActive]
+    chatActivityIds: [...chatActive],
+    nowMs
   };
 }
 
@@ -159,11 +181,11 @@ export default async function TeacherPage({
           <div className="rounded-[var(--radius-lg)] border border-border/70 bg-card p-6 shadow-card">
             <div className="mb-5 flex items-center gap-4">
               <div className="flex size-14 items-center justify-center rounded-full bg-primary/12 text-2xl font-extrabold text-primary">
-                {profile.full_name?.charAt(0) ?? "م"}
+                {profile.full_name?.charAt(0) ?? "┘à"}
               </div>
               <div>
                 <h1 className="text-xl font-extrabold">{profile.full_name}</h1>
-                <p className="text-sm text-muted-foreground">مُدرّس</p>
+                <p className="text-sm text-muted-foreground">┘à┘╪»╪▒┘ّ╪│</p>
               </div>
             </div>
             <div className="grid gap-3 text-sm">
@@ -173,11 +195,11 @@ export default async function TeacherPage({
               </div>
               <div className="flex items-center gap-3 text-muted-foreground">
                 <Hash className="size-4 shrink-0 text-primary" />
-                <span>الكود: {profile.code}</span>
+                <span>╪د┘┘â┘ê╪»: {profile.code}</span>
               </div>
               <div className="flex items-center gap-3 text-muted-foreground">
                 <ShieldCheck className="size-4 shrink-0 text-primary" />
-                <span>الدور: {profile.role === "admin" ? "إدارة" : "مُدرّس"}</span>
+                <span>╪د┘╪»┘ê╪▒: {profile.role === "admin" ? "╪ح╪»╪د╪▒╪ر" : "┘à┘╪»╪▒┘ّ╪│"}</span>
               </div>
             </div>
             <div className="mt-6">
@@ -194,20 +216,9 @@ export default async function TeacherPage({
 
   const classIds = data.classTeacherIds;
 
-  const inScope = classIds
-    ? (ids: string[]) => ids.some((id) => (classIds as string[]).includes(id))
-    : () => true;
-
-  // eslint-disable-next-line react-hooks/purity
-  const nowMs = Date.now();
-
-  const conversations = (data.conversations as DashboardConversation[]).filter((c) => {
-    const a = c.assignment;
-    if (!a?.class_id || !inScope([a.class_id])) return false;
-    return true;
-  });
+  const nowMs = data.nowMs;
+  const conversations = data.conversations as DashboardConversation[];
   const classes = data.classes as { id: string; name: string; grade_label: string }[];
-
   const rows = data.assignments as unknown as Row[];
 
   const activeStatusByAssignment = new Map<string, boolean>();
@@ -256,7 +267,7 @@ export default async function TeacherPage({
     conversationsByAssignment.set(aid, list);
   }
 
-  // Students currently in each class — the same number the class badges show.
+  // Students currently in each class ظ¤ the same number the class badges show.
   const enrolledByClass = new Map<string, Set<string>>();
   for (const e of data.enrollments as { class_id: string; student_id: string }[]) {
     const set = enrolledByClass.get(e.class_id) ?? new Set<string>();
@@ -334,7 +345,7 @@ export default async function TeacherPage({
       <PageShell wide>
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="mt-3 font-amiri text-3xl font-bold">أهلًا يا {profile.full_name?.trim().split(/\s+/).slice(0, 2).join(" ") ?? "مُدرّس"}</h1>
+            <h1 className="mt-3 font-amiri text-3xl font-bold">╪ث┘ç┘┘ï╪د ┘è╪د {profile.full_name?.trim().split(/\s+/).slice(0, 2).join(" ") ?? "┘à┘╪»╪▒┘ّ╪│"}</h1>
           </div>
         </header>
 
@@ -345,8 +356,8 @@ export default async function TeacherPage({
               <BarChart3 className="size-4 text-primary" />
             </span>
             <div>
-              <h2 className="text-[var(--text-h2)] font-bold">إحصائيات الواجبات</h2>
-              <p className="text-xs text-muted-foreground">الواجبات النشطة فقط</p>
+              <h2 className="text-[var(--text-h2)] font-bold">╪ح╪ص╪╡╪د╪خ┘è╪د╪ز ╪د┘┘ê╪د╪ش╪ذ╪د╪ز</h2>
+              <p className="text-xs text-muted-foreground">╪د┘┘ê╪د╪ش╪ذ╪د╪ز ╪د┘┘╪┤╪╖╪ر ┘┘é╪╖</p>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
@@ -401,7 +412,7 @@ export default async function TeacherPage({
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary/12">
                   <FileText className="size-3.5 text-primary" />
                 </span>
-                <h2 className="text-[var(--text-h2)] font-bold">الواجبات النشطة</h2>
+                <h2 className="text-[var(--text-h2)] font-bold">╪د┘┘ê╪د╪ش╪ذ╪د╪ز ╪د┘┘╪┤╪╖╪ر</h2>
               </div>
               <div className="grid gap-2.5">
                 {activeRows.map((a, i) => (
@@ -416,12 +427,12 @@ export default async function TeacherPage({
                           <span className="line-clamp-2 min-w-0 break-words text-base font-bold">
                             {a.title}
                           </span>
-                          <Badge variant="success">نشط</Badge>
+                          <Badge variant="success">┘╪┤╪╖</Badge>
                           {(() => {
                             const n = needsByAssignment.get(a.id) ?? 0;
                             return n > 0 ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-semibold text-warning-foreground">
-                                بحاجة متابعة {n}
+                                ╪ذ╪ص╪د╪ش╪ر ┘à╪ز╪د╪ذ╪╣╪ر {n}
                               </span>
                             ) : null;
                           })()}
@@ -436,20 +447,20 @@ export default async function TeacherPage({
                         </div>
                       </div>
                       <div className="shrink-0 text-left text-xs text-muted-foreground">
-                        التسليم: {formatDate(a.due_at)}<br />
-                        الدرجة:{a.max_grade}
+                        ╪د┘╪ز╪│┘┘è┘à: {formatDate(a.due_at)}<br />
+                        ╪د┘╪»╪▒╪ش╪ر:{a.max_grade}
                       </div>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <Button asChild variant="ghost" size="sm">
-                        <Link href={`/teacher/assignments/${a.id}`}>متابعة الواجب</Link>
+                        <Link href={`/teacher/assignments/${a.id}`}>┘à╪ز╪د╪ذ╪╣╪ر ╪د┘┘ê╪د╪ش╪ذ</Link>
                       </Button>
                     </div>
                   </div>
                 ))}
                 {activeRows.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-border bg-card/50 p-6 text-center text-sm text-muted-foreground">
-                    لا توجد واجبات نشطة بعد. أنشئ واجبًا من الأسفل أو تصفح الواجبات في تبويب الإحصائيات.
+                    ┘╪د ╪ز┘ê╪ش╪» ┘ê╪د╪ش╪ذ╪د╪ز ┘╪┤╪╖╪ر ╪ذ╪╣╪». ╪ث┘╪┤╪خ ┘ê╪د╪ش╪ذ┘ï╪د ┘à┘ ╪د┘╪ث╪│┘┘ ╪ث┘ê ╪ز╪╡┘╪ص ╪د┘┘ê╪د╪ش╪ذ╪د╪ز ┘┘è ╪ز╪ذ┘ê┘è╪ذ ╪د┘╪ح╪ص╪╡╪د╪خ┘è╪د╪ز.
                   </p>
                 ) : null}
               </div>
@@ -462,7 +473,7 @@ export default async function TeacherPage({
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Users className="size-4 text-primary" />
-                  <h2 className="font-bold">الصفوف</h2>
+                  <h2 className="font-bold">╪د┘╪╡┘┘ê┘</h2>
                 </div>
                 <Badge variant="secondary">{(classes ?? []).length}</Badge>
               </div>
@@ -477,7 +488,7 @@ export default async function TeacherPage({
                     dueAtMs={activeClassIds.has(c.id) ? activeDueByClass.get(c.id) ?? null : null}
                   />
                 ))}
-                {(classes ?? []).length === 0 ? <p className="text-sm text-muted-foreground">لا توجد صفوف.</p> : null}
+                {(classes ?? []).length === 0 ? <p className="text-sm text-muted-foreground">┘╪د ╪ز┘ê╪ش╪» ╪╡┘┘ê┘.</p> : null}
               </div>
             </section>
           </div>
@@ -489,14 +500,14 @@ export default async function TeacherPage({
             <span className="flex size-6 items-center justify-center rounded-full bg-primary text-primary-foreground">
               <Plus className="size-3.5" />
             </span>
-            <h2 className="text-[var(--text-h2)] font-bold">واجب جديد</h2>
+            <h2 className="text-[var(--text-h2)] font-bold">┘ê╪د╪ش╪ذ ╪ش╪»┘è╪»</h2>
           </div>
           {classIds !== null && classes?.length === 0 ? (
-            <p className="text-sm text-destructive">لم تُربط بأي صف بعد. اطلب من الإدارة ربطك بصنف.</p>
+            <p className="text-sm text-destructive">┘┘à ╪ز┘╪▒╪ذ╪╖ ╪ذ╪ث┘è ╪╡┘ ╪ذ╪╣╪». ╪د╪╖┘╪ذ ┘à┘ ╪د┘╪ح╪»╪د╪▒╪ر ╪▒╪ذ╪╖┘â ╪ذ╪╡┘┘.</p>
           ) : (
-            <ActionForm action={createAssignmentAction} className="grid gap-4 md:grid-cols-2" submitLabel="نشر الواجب">
+            <ActionForm action={createAssignmentAction} className="grid gap-4 md:grid-cols-2" submitLabel="┘╪┤╪▒ ╪د┘┘ê╪د╪ش╪ذ">
               <div className="grid gap-1.5">
-                <Label htmlFor="classId">الصف</Label>
+                <Label htmlFor="classId">╪د┘╪╡┘</Label>
                 <select id="classId" name="classId" className="h-9 rounded-lg border border-border bg-background px-2.5 text-sm" required>
                   {(classes ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
@@ -504,16 +515,16 @@ export default async function TeacherPage({
                 </select>
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor="title">عنوان الواجب</Label>
+                <Label htmlFor="title">╪╣┘┘ê╪د┘ ╪د┘┘ê╪د╪ش╪ذ</Label>
                 <Input id="title" name="title" required />
               </div>
               <div className="grid gap-1.5 md:col-span-2">
-                <Label htmlFor="instructions">التعليمات</Label>
+                <Label htmlFor="instructions">╪د┘╪ز╪╣┘┘è┘à╪د╪ز</Label>
                 <textarea id="instructions" name="instructions" className="min-h-24 rounded-lg border border-border bg-background p-2.5 text-sm" />
               </div>
               <DueDateInputs />
               <div className="grid gap-1.5">
-                <Label htmlFor="maxGrade">الدرجة العظمى</Label>
+                <Label htmlFor="maxGrade">╪د┘╪»╪▒╪ش╪ر ╪د┘╪╣╪╕┘à┘ë</Label>
                 <Input id="maxGrade" name="maxGrade" type="number" min="0.5" max="1000" step="0.5" defaultValue="20" />
               </div>
             </ActionForm>

@@ -1,4 +1,4 @@
-import Link from "next/link";
+﻿import Link from "next/link";
 import { cacheLife, cacheTag } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -14,7 +14,7 @@ import {
   studentHasActivity
 } from "@/lib/homework-students";
 import { isTeacherStatusKey, type TeacherStatusKey } from "@/lib/assignment-status";
-import { fetchAll } from "@/lib/supabase/fetch-all";
+import { fetchAll, fetchAllInChunks } from "@/lib/supabase/fetch-all";
 import { formatAppDate } from "@/lib/dates";
 import { ActiveHomeworksView, type ActiveHomeworkItem } from "@/components/active-homeworks-view";
 
@@ -62,38 +62,74 @@ async function loadTeacherAssignments(profileId: string, role: string) {
 
   const rows = (raw ?? []) as unknown as AssignmentRow[];
 
-  // The embedded conversations(...) are gone from the assignment select:
-  // embedded resources ride inside one request, so they hit the same PostgREST
-  // max-rows cap that was silently truncating them. Fetch them paged, and add
-  // student_id + enrollment so the counts are per student, not per
-  // conversation.
   const assignmentIds = rows.map((a) => a.id);
-  const conversations = assignmentIds.length
-    ? await fetchAll<ConversationRow>((range) =>
-        supabase
-          .from("conversations")
-          .select("id, assignment_id, student_id, status, closed_by, grades(grade), submissions(count)")
-          .in("assignment_id", assignmentIds)
-          .order("id")
-          .range(range.from, range.to)
-      )
-    : [];
-
   const pageClassIds = [...new Set(rows.map((a) => a.class_id).filter(Boolean))] as string[];
-  const enrollRes = pageClassIds.length
-    ? await supabase.from("class_students").select("class_id, student_id").in("class_id", pageClassIds)
-    : { data: [] };
+  const publishedAssignmentIds = rows.filter((a) => a.status === "published").map((a) => a.id);
 
-  const allConversationIds = conversations.map((c) => c.id);
-  const chatActive = await fetchStudentChatActivity(supabase, allConversationIds);
+  const [conversations, enrollRes, submittedRows, gradedRows] = await Promise.all([
+    assignmentIds.length
+      ? fetchAll<ConversationRow>((range) =>
+          supabase
+            .from("conversations")
+            .select("id, assignment_id, student_id, status, closed_by")
+            .in("assignment_id", assignmentIds)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as ConversationRow[]),
+    pageClassIds.length
+      ? supabase.from("class_students").select("class_id, student_id").in("class_id", pageClassIds)
+      : Promise.resolve({ data: [] as unknown[] }),
+    publishedAssignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(publishedAssignmentIds, (chunk, range) =>
+          supabase
+            .from("submissions")
+            .select("conversation_id")
+            .in("assignment_id", chunk)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as { conversation_id: string }[]),
+    publishedAssignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(publishedAssignmentIds, (chunk, range) =>
+          supabase
+            .from("grades")
+            .select("conversation_id")
+            .in("assignment_id", chunk)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as { conversation_id: string }[])
+  ]);
+
+  const submittedIds = new Set(submittedRows.map((row) => row.conversation_id));
+  const gradedIds = new Set(gradedRows.map((row) => row.conversation_id));
+  const classByAssignment = new Map(rows.map((a) => [a.id, a.class_id]));
+  const enrolledByClass = new Map<string, Set<string>>();
+  for (const e of (enrollRes.data ?? []) as { class_id: string; student_id: string }[]) {
+    const set = enrolledByClass.get(e.class_id) ?? new Set<string>();
+    set.add(e.student_id);
+    enrolledByClass.set(e.class_id, set);
+  }
+
+  const needsMessageScan = conversations
+    .filter((c) => publishedAssignmentIds.includes(c.assignment_id))
+    .filter((c) => !submittedIds.has(c.id) && !gradedIds.has(c.id))
+    .filter((c) => {
+      const classId = classByAssignment.get(c.assignment_id);
+      return Boolean(classId && enrolledByClass.get(classId)?.has(c.student_id));
+    })
+    .map((c) => c.id);
+  const chatActive = await fetchStudentChatActivity(supabase, needsMessageScan);
 
   return {
     rows,
     conversations,
     enrollments: (enrollRes.data ?? []) as unknown as { class_id: string; student_id: string }[],
+    submittedIds: [...submittedIds],
+    gradedIds: [...gradedIds],
     chatActivityIds: [...chatActive]
-  };
-}
+  };}
 
 export default async function TeacherAssignmentsPage({
   searchParams
@@ -121,7 +157,7 @@ export default async function TeacherAssignmentsPage({
     list.push(c);
     conversationsByAssignment.set(c.assignment_id, list);
   }
-  // A draft was never published, so "لم يسلموا" makes no sense for it —
+  // A draft was never published, so "┘┘à ┘è╪│┘┘à┘ê╪د" makes no sense for it ظ¤
   // drafts are measured against published homework only.
   const enrolledFor = (a: AssignmentRow) =>
     a.status === "published" ? (enrolledByClass.get(a.class_id) ?? new Set<string>()) : new Set<string>();
@@ -172,7 +208,7 @@ export default async function TeacherAssignmentsPage({
   const showActiveView = status !== undefined && (status === "all" || isTeacherStatusKey(status));
 
   const formatDue = (due: string | null) => {
-    if (!due) return "بدون موعد";
+    if (!due) return "╪ذ╪»┘ê┘ ┘à┘ê╪╣╪»";
     return formatAppDate(due);
   };
 
@@ -186,10 +222,10 @@ export default async function TeacherAssignmentsPage({
             </span>
             <div>
               <h1 className="text-[var(--text-h1)] font-extrabold">
-                {showActiveView ? "الواجبات النشطة" : "الواجبات"}
+                {showActiveView ? "╪د┘┘ê╪د╪ش╪ذ╪د╪ز ╪د┘┘╪┤╪╖╪ر" : "╪د┘┘ê╪د╪ش╪ذ╪د╪ز"}
               </h1>
               <p className="mt-0.5 text-sm text-muted-foreground">
-                {showActiveView ? "واجبات الأسبوع الحالي فقط" : "تابع تسليمات طلابك لكل واجب"}
+                {showActiveView ? "┘ê╪د╪ش╪ذ╪د╪ز ╪د┘╪ث╪│╪ذ┘ê╪╣ ╪د┘╪ص╪د┘┘è ┘┘é╪╖" : "╪ز╪د╪ذ╪╣ ╪ز╪│┘┘è┘à╪د╪ز ╪╖┘╪د╪ذ┘â ┘┘â┘ ┘ê╪د╪ش╪ذ"}
               </p>
             </div>
           </div>
@@ -226,21 +262,21 @@ export default async function TeacherAssignmentsPage({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-base font-bold">{a.title}</span>
                       <Badge variant={isDraft ? "secondary" : ended ? "secondary" : "success"}>
-                        {isDraft ? "مسودة" : ended ? "منتهي" : "نشط"}
+                        {isDraft ? "┘à╪│┘ê╪»╪ر" : ended ? "┘à┘╪ز┘ç┘è" : "┘╪┤╪╖"}
                       </Badge>
                     </div>
                     <div className="truncate text-xs text-muted-foreground">
-                      {a.classes?.name ? `فصل ${a.classes.name}` : "بدون صف"}
+                      {a.classes?.name ? `┘╪╡┘ ${a.classes.name}` : "╪ذ╪»┘ê┘ ╪╡┘"}
                     </div>
-                    <div className="text-xs text-muted-foreground">الدرجة: {a.max_grade} من {a.max_grade}</div>
-                    <div className="text-xs text-muted-foreground">التسليم: {formatDue(a.due_at)}</div>
+                    <div className="text-xs text-muted-foreground">╪د┘╪»╪▒╪ش╪ر: {a.max_grade} ┘à┘ {a.max_grade}</div>
+                    <div className="text-xs text-muted-foreground">╪د┘╪ز╪│┘┘è┘à: {formatDue(a.due_at)}</div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">
-                        {submittedCount} طالب سلموا
+                        {submittedCount} ╪╖╪د┘╪ذ ╪│┘┘à┘ê╪د
                       </div>
                       {notSubmittedCount > 0 ? (
                         <div className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-muted-foreground">
-                          {notSubmittedCount} لم يسلموا
+                          {notSubmittedCount} ┘┘à ┘è╪│┘┘à┘ê╪د
                         </div>
                       ) : null}
                     </div>
@@ -252,7 +288,7 @@ export default async function TeacherAssignmentsPage({
           })}
           {rows.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border bg-card/50 p-8 text-center text-sm text-muted-foreground">
-              لا توجد واجبات بعد.
+              ┘╪د ╪ز┘ê╪ش╪» ┘ê╪د╪ش╪ذ╪د╪ز ╪ذ╪╣╪».
             </p>
           ) : null}
         </div>

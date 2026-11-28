@@ -1,11 +1,11 @@
-import { LogoutButton } from "@/components/logout-button";
+﻿import { LogoutButton } from "@/components/logout-button";
 import { AppNav } from "@/components/app-nav";import { PageShell } from "@/components/page-shell";
 import { AssignmentItem } from "@/components/assignment-item";
 import { cacheLife, cacheTag } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { NotificationGate } from "@/components/notification-gate";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { conversationIdsNeedingMessageScan, fetchStudentChatActivity } from "@/lib/assignment-activity";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import {
   computeAssignmentStatus,
@@ -72,7 +72,7 @@ async function loadStudentDashboard(studentId: string) {
   ]);
   const rows = (convRes.data ?? []) as unknown as Row[];
 
-  const conversationIds = rows.map((r) => r.id);
+  const conversationIds = conversationIdsNeedingMessageScan(rows);
   const chatActive = await fetchStudentChatActivity(supabase, conversationIds);
 
   // Plain record rather than a Map: the loader is cached and the value has to
@@ -104,11 +104,11 @@ export default async function StudentPage({
           <div className="rounded-[var(--radius-lg)] border border-border/70 bg-card p-6 shadow-card">
             <div className="mb-5 flex items-center gap-4">
               <div className="flex size-14 items-center justify-center rounded-full bg-primary/12 text-2xl font-extrabold text-primary">
-                {profile.full_name?.charAt(0) ?? "و"}
+                {profile.full_name?.charAt(0) ?? "┘ê"}
               </div>
               <div>
                 <h1 className="text-xl font-extrabold">{profile.full_name}</h1>
-                <p className="text-sm text-muted-foreground">طلب</p>
+                <p className="text-sm text-muted-foreground">╪╖┘╪ذ</p>
               </div>
             </div>
             <div className="grid gap-3 text-sm">
@@ -118,7 +118,7 @@ export default async function StudentPage({
               </div>
               <div className="flex items-center gap-3 text-muted-foreground">
                 <Hash className="size-4 shrink-0 text-primary" />
-                <span>الكود: {profile.code}</span>
+                <span>╪د┘┘â┘ê╪»: {profile.code}</span>
               </div>
             </div>
             <div className="mt-6">
@@ -140,7 +140,7 @@ export default async function StudentPage({
   // Homework is only shown for classes the student is in right now, and only
   // if it did not already end before they joined that class. A transfer used
   // to backfill a conversation for every published assignment of the new
-  // class, which made months of old homework appear as "لم يسلم بعد".
+  // class, which made months of old homework appear as "┘┘à ┘è╪│┘┘à ╪ذ╪╣╪»".
   const rows = data.rows.filter((r) => {
     const a = r.assignment;
     if (!a) return false;
@@ -201,11 +201,11 @@ export default async function StudentPage({
           <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="flex size-11 items-center justify-center rounded-full bg-primary/12 text-lg font-extrabold text-primary">
-                {profile.full_name?.charAt(0) ?? "و"}
+                {profile.full_name?.charAt(0) ?? "┘ê"}
               </div>
               <div>
-                <h1 className="font-amiri text-2xl font-bold leading-tight">أهلًا {firstName}</h1>
-                <p className="text-sm text-muted-foreground">احفظ وسمع كوس يا بطل</p>
+                <h1 className="font-amiri text-2xl font-bold leading-tight">╪ث┘ç┘┘ï╪د {firstName}</h1>
+                <p className="text-sm text-muted-foreground">╪د╪ص┘╪╕ ┘ê╪│┘à╪╣ ┘â┘ê╪│ ┘è╪د ╪ذ╪╖┘</p>
               </div>
             </div>
           </header>
@@ -217,11 +217,11 @@ export default async function StudentPage({
             <div className="relative">
               <p className="text-lg font-extrabold leading-snug">
                 {actionables === 0
-                  ? "كل واجباتك تمام ، برافو"
-                  : `عندك ${actionables} واجب محتاج منك شغل`}
+                  ? "┘â┘ ┘ê╪د╪ش╪ذ╪د╪ز┘â ╪ز┘à╪د┘à ╪î ╪ذ╪▒╪د┘┘ê"
+                  : `╪╣┘╪»┘â ${actionables} ┘ê╪د╪ش╪ذ ┘à╪ص╪ز╪د╪ش ┘à┘┘â ╪┤╪║┘`}
               </p>
               <p className="mt-0.5 text-xs text-primary-foreground/80">
-                اضغط على الواجب للدخول عليه وتصليح المطلوب
+                ╪د╪╢╪║╪╖ ╪╣┘┘ë ╪د┘┘ê╪د╪ش╪ذ ┘┘╪»╪«┘ê┘ ╪╣┘┘è┘ç ┘ê╪ز╪╡┘┘è╪ص ╪د┘┘à╪╖┘┘ê╪ذ
               </p>
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {groups.slice(0, 4).map((g) => (
@@ -261,8 +261,8 @@ export default async function StudentPage({
           {rows.length === 0 ? (
             <div className="rounded-[var(--radius-lg)] border border-dashed border-border bg-card/50 p-10 text-center">
               <Home className="mx-auto mb-3 size-10 text-primary/40" />
-              <p className="font-semibold text-foreground">مفيش واجبات محتاجة منك حاجة دلوقتي 🎉</p>
-              <p className="mt-1 text-sm text-muted-foreground">حس تلاقي الواجبات هنا أول ما ينزلونها.</p>
+              <p className="font-semibold text-foreground">┘à┘┘è╪┤ ┘ê╪د╪ش╪ذ╪د╪ز ┘à╪ص╪ز╪د╪ش╪ر ┘à┘┘â ╪ص╪د╪ش╪ر ╪»┘┘ê┘é╪ز┘è ≡اë</p>
+              <p className="mt-1 text-sm text-muted-foreground">╪ص╪│ ╪ز┘╪د┘é┘è ╪د┘┘ê╪د╪ش╪ذ╪د╪ز ┘ç┘╪د ╪ث┘ê┘ ┘à╪د ┘è┘╪▓┘┘ê┘┘ç╪د.</p>
             </div>
           ) : null}
         </PageShell>

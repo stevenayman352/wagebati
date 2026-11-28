@@ -1,4 +1,4 @@
-import type { ThreadMessage } from "@/components/conversation-thread";
+﻿import type { ThreadMessage } from "@/components/conversation-thread";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { signSupportMedia } from "@/lib/support/media";
@@ -82,7 +82,19 @@ export async function loadStudentSupportThread(profile: Profile): Promise<Suppor
     .maybeSingle();
 
   if (!thread) return null;
-  return loadSupportThreadForProfile(thread as SupportThreadRow, profile.id);
+
+  const { data: rows } = await supabase
+    .from("support_messages")
+    .select(SUPPORT_MESSAGE_COLUMNS)
+    .eq("thread_id", (thread as SupportThreadRow).id)
+    .order("created_at")
+    .limit(1000);
+
+  return buildPayload(
+    thread as SupportThreadRow,
+    (rows ?? []) as unknown as SupportMessageRow[],
+    profile.id
+  );
 }
 
 export async function loadSupportThreadForProfile(
@@ -149,7 +161,7 @@ export async function loadSupportInbox(
   }
 
   // A search matches a thread on its requester's name or code, or on the text of
-  // any message in it — so the body match is resolved to thread ids first and then
+  // any message in it ظ¤ so the body match is resolved to thread ids first and then
   // unioned with the name/code matches.
   const needle = query?.trim() ?? "";
   let visible = threads;
@@ -189,9 +201,9 @@ export async function loadSupportInbox(
 
 function previewFor(msg: { kind: string; body: string } | undefined): string {
   if (!msg) return "";
-  if (msg.kind === "voice") return "تسجيل صوتي";
-  if (msg.kind === "image") return "صورة";
-  if (msg.kind === "video") return "فيديو";
+  if (msg.kind === "voice") return "╪ز╪│╪ش┘è┘ ╪╡┘ê╪ز┘è";
+  if (msg.kind === "image") return "╪╡┘ê╪▒╪ر";
+  if (msg.kind === "video") return "┘┘è╪»┘è┘ê";
   return msg.body;
 }
 

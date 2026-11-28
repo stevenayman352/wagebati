@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+﻿import { readFileSync } from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { jsPDF } from "jspdf";
@@ -37,7 +37,7 @@ function exportTimestamp(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const hours = d.getHours();
-  const ampm = hours >= 12 ? "م" : "ص";
+  const ampm = hours >= 12 ? "┘à" : "╪╡";
   const h12 = hours % 12 || 12;
   const body = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(h12)}:${pad(d.getMinutes())} ${ampm}`;
   return body;
@@ -92,19 +92,24 @@ export async function GET(request: NextRequest) {
     classNameOf(supabase, target === "class" ? id : undefined, target === "student" ? id : undefined),
     target === "class" ? classRows(admin, id) : studentRows(admin, id)
   ]);
-  if (rawRows.error) return new Response(rawRows.error, { status: 403 });
+  if (rawRows.error) {
+    console.error("[api:export] rows", rawRows.error);
+    return new Response("╪ز╪╣╪░╪▒ ╪ز╪ص┘à┘è┘ ╪د┘╪ذ┘è╪د┘╪د╪ز.", { status: 500 });
+  }
 
   // Transferred students keep their old conversations as history, so the old
   // class query still returns them. The class sheet must only list students
   // currently enrolled in that class; the student report stays unfiltered.
   let currentStudentIds: Set<string> | null = null;
+  let classMembers: Array<{ student_id: string; student: { full_name?: string | null; code?: string | number | null } | { full_name?: string | null; code?: string | number | null }[] | null }> = [];
   if (target === "class") {
     const { data: members, error: membersError } = await admin
       .from("class_students")
-      .select("student_id")
+      .select("student_id, student:profiles!class_students_student_id_fkey(full_name, code)")
       .eq("class_id", id);
     if (membersError) return new Response(membersError.message, { status: 500 });
-    currentStudentIds = new Set((members ?? []).map((row) => String(row.student_id)));
+    classMembers = (members ?? []) as typeof classMembers;
+    currentStudentIds = new Set(classMembers.map((row) => String(row.student_id)));
   }
 
   const exportRows = currentStudentIds
@@ -112,10 +117,33 @@ export async function GET(request: NextRequest) {
     : rawRows.data;
   const rows = { data: exportRows.map((row) => toRow(row as unknown as ExportItem, className)) };
 
+  if (target === "class") {
+    const seen = new Set(rows.data.map((r) => r.studentCode || r.studentName));
+    for (const member of classMembers) {
+      const student = Array.isArray(member.student) ? member.student[0] : member.student;
+      const studentName = String(student?.full_name ?? "");
+      const studentCode = String(student?.code ?? "");
+      const key = studentCode || studentName;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      rows.data.push({
+        studentName,
+        studentCode,
+        className,
+        assignment: "",
+        maxGrade: "",
+        status: "",
+        grade: "",
+        comment: "",
+        dates: ""
+      });
+    }
+  }
+
   const fileBase =
     target === "class"
-      ? `تقرير-صف-${className || id.slice(0, 8)}`
-      : `تقرير واجبات الطالب ${(rows.data[0]?.studentName?.trim() || className || "").replace(/[\\/:*?"<>|]+/g, "_")}`.trim();
+      ? `╪ز┘é╪▒┘è╪▒-╪╡┘-${className || id.slice(0, 8)}`
+      : `╪ز┘é╪▒┘è╪▒ ┘ê╪د╪ش╪ذ╪د╪ز ╪د┘╪╖╪د┘╪ذ ${(rows.data[0]?.studentName?.trim() || className || "").replace(/[\\/:*?"<>|]+/g, "_")}`.trim();
 
   if (format === "xlsx") {
     const buffer = await buildXlsxBuffer(rows.data, className);
@@ -182,7 +210,10 @@ async function classRows(supabase: DB, classId: string) {
     .eq("assignment.class_id", classId)
     .order("updated_at", { ascending: false });
 
-  if (error) return { error: error.message, data: [] as ExportItem[] };
+  if (error) {
+    console.error("[api:export:classRows]", error.message);
+    return { error: "╪ز╪╣╪░╪▒ ╪ز╪ص┘à┘è┘ ╪ذ┘è╪د┘╪د╪ز ╪د┘╪╡┘.", data: [] as ExportItem[] };
+  }
   return { data: (data ?? []) as unknown as ExportItem[] };
 }
 
@@ -199,7 +230,10 @@ async function studentRows(supabase: DB, studentId: string) {
     .eq("student_id", studentId)
     .order("updated_at", { ascending: false });
 
-  if (error) return { error: error.message, data: [] as ExportItem[] };
+  if (error) {
+    console.error("[api:export:studentRows]", error.message);
+    return { error: "╪ز╪╣╪░╪▒ ╪ز╪ص┘à┘è┘ ╪ذ┘è╪د┘╪د╪ز ╪د┘╪╖╪د┘╪ذ.", data: [] as ExportItem[] };
+  }
   return { data: (data ?? []) as unknown as ExportItem[] };
 }
 
@@ -223,7 +257,7 @@ function buildClassPdf(rows: Row[], fileBase: string) {
   const drawPageTitle = () => {
     doc.setFont("Cairo", "normal");
     doc.setFontSize(19);
-    doc.text(shapeReorder(doc, `${fileBase} — صفحة ${doc.getNumberOfPages()}`), pageWidth - margin, 40, { align: "right", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, `${fileBase} ظ¤ ╪╡┘╪ص╪ر ${doc.getNumberOfPages()}`), pageWidth - margin, 40, { align: "right", ...BIDI_PASSTHROUGH });
   };
 
   drawPageTitle();
@@ -232,17 +266,17 @@ function buildClassPdf(rows: Row[], fileBase: string) {
   if (!rows.length) {
     doc.setFont("Cairo", "normal");
     doc.setFontSize(13);
-    doc.text(shapeReorder(doc, "لا توجد بيانات."), pageWidth - margin, y, { align: "right", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "┘╪د ╪ز┘ê╪ش╪» ╪ذ┘è╪د┘╪د╪ز."), pageWidth - margin, y, { align: "right", ...BIDI_PASSTHROUGH });
   }
 
   const fields: Array<[string, keyof Row]> = [
-    ["الطالب", "studentName"],
-    ["الكود", "studentCode"],
-    ["الصف", "className"],
-    ["الواجب", "assignment"],
-    ["الحالة", "status"],
-    ["الدرجة", "grade"],
-    ["ملاحظة المُدرّس", "comment"]
+    ["╪د┘╪╖╪د┘╪ذ", "studentName"],
+    ["╪د┘┘â┘ê╪»", "studentCode"],
+    ["╪د┘╪╡┘", "className"],
+    ["╪د┘┘ê╪د╪ش╪ذ", "assignment"],
+    ["╪د┘╪ص╪د┘╪ر", "status"],
+    ["╪د┘╪»╪▒╪ش╪ر", "grade"],
+    ["┘à┘╪د╪ص╪╕╪ر ╪د┘┘à┘╪»╪▒┘ّ╪│", "comment"]
   ];
 
   for (const row of rows) {
@@ -270,7 +304,7 @@ function buildClassPdf(rows: Row[], fileBase: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Student report PDF — «ملف واجبات الطالب»
+// Student report PDF ظ¤ ┬س┘à┘┘ ┘ê╪د╪ش╪ذ╪د╪ز ╪د┘╪╖╪د┘╪ذ┬╗
 // ---------------------------------------------------------------------------
 
 function buildStudentPdf(rows: Row[]) {
@@ -318,7 +352,7 @@ function buildStudentPdf(rows: Row[]) {
     doc.setFont("Majalla", "normal");
     doc.setFontSize(13);
     doc.setTextColor(90, 90, 90);
-    doc.text(shapeReorder(doc, `تاريخ التصدير: ${exportTimestamp()}`), pageWidth / 2, FOOTER_Y, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, `╪ز╪د╪▒┘è╪« ╪د┘╪ز╪╡╪»┘è╪▒: ${exportTimestamp()}`), pageWidth / 2, FOOTER_Y, { align: "center", ...BIDI_PASSTHROUGH });
     doc.setTextColor(0, 0, 0);
   };
 
@@ -327,7 +361,7 @@ function buildStudentPdf(rows: Row[]) {
     doc.addImage(imageBase64("Logo.jpeg"), "JPEG", right - LOGO, 40, LOGO, LOGO);
     doc.setFont("Amiri", "bold");
     doc.setFontSize(24);
-    doc.text(shapeReorder(doc, "ملف واجبات الطالب "), pageWidth / 2, 80, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "┘à┘┘ ┘ê╪د╪ش╪ذ╪د╪ز ╪د┘╪╖╪د┘╪ذ "), pageWidth / 2, 80, { align: "center", ...BIDI_PASSTHROUGH });
   };
 
   let tableTop = 132;
@@ -339,9 +373,9 @@ function buildStudentPdf(rows: Row[]) {
     doc.rect(colMaxX, tableTop, colMax, rowH, "FD");
     doc.setFont("Majalla", "bold");
     doc.setFontSize(14);
-    doc.text(shapeReorder(doc, "الواجب"), colHwX + colHw / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
-    doc.text(shapeReorder(doc, "الدرجة الكاملة للواجب"), colGradeX + colGrade / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
-    doc.text(shapeReorder(doc, "درجة الطالب"), colMaxX + colMax / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "╪د┘┘ê╪د╪ش╪ذ"), colHwX + colHw / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "╪د┘╪»╪▒╪ش╪ر ╪د┘┘â╪د┘à┘╪ر ┘┘┘ê╪د╪ش╪ذ"), colGradeX + colGrade / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "╪»╪▒╪ش╪ر ╪د┘╪╖╪د┘╪ذ"), colMaxX + colMax / 2, tableTop + 17, { align: "center", ...BIDI_PASSTHROUGH });
   };
 
   let y: number;
@@ -363,9 +397,9 @@ function buildStudentPdf(rows: Row[]) {
   // Student info block
   y = 126;
   for (const [label, value] of [
-    ["الاسم", studentName],
-    ["الكود", studentCode],
-    ["الصف", className]
+    ["╪د┘╪د╪│┘à", studentName],
+    ["╪د┘┘â┘ê╪»", studentCode],
+    ["╪د┘╪╡┘", className]
   ] as Array<[string, string]>) {
     if (!value) continue;
     doc.setFont("Majalla", "bold");
@@ -378,7 +412,7 @@ function buildStudentPdf(rows: Row[]) {
     doc.setFont("Majalla", "normal");
     doc.setFontSize(15);
     doc.setTextColor(120, 120, 120);
-    doc.text(shapeReorder(doc, "لا توجد بيانات."), pageWidth / 2, y + 30, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, "┘╪د ╪ز┘ê╪ش╪» ╪ذ┘è╪د┘╪د╪ز."), pageWidth / 2, y + 30, { align: "center", ...BIDI_PASSTHROUGH });
   } else {
     y += 6;
     tableTop = y;
@@ -389,7 +423,7 @@ function buildStudentPdf(rows: Row[]) {
     doc.setFontSize(13.5);
 
     for (const row of rows) {
-      const title = row.assignment ? row.assignment : "—";
+      const title = row.assignment ? row.assignment : "ظ¤";
       const wrapped = doc.splitTextToSize(title, colHw - 14);
       const lines = (Array.isArray(wrapped) ? wrapped : [wrapped]).map((l: string) => shapeReorder(doc, l));
       const cellH = Math.max(rowH, lines.length * 16 + 10);
@@ -405,13 +439,13 @@ function buildStudentPdf(rows: Row[]) {
       doc.text(lines, right - 6, y + 18, { align: "right", ...BIDI_PASSTHROUGH });
       doc.setFont("Majalla", "normal");
       doc.setFontSize(13.5);
-      doc.text(row.maxGrade ? row.maxGrade : "—", colGradeX + colGrade / 2, y + 19, { align: "center", ...BIDI_PASSTHROUGH });
-      doc.text(row.grade ? row.grade : "—", colMaxX + colMax / 2, y + 19, { align: "center", ...BIDI_PASSTHROUGH });
+      doc.text(row.maxGrade ? row.maxGrade : "ظ¤", colGradeX + colGrade / 2, y + 19, { align: "center", ...BIDI_PASSTHROUGH });
+      doc.text(row.grade ? row.grade : "ظ¤", colMaxX + colMax / 2, y + 19, { align: "center", ...BIDI_PASSTHROUGH });
 
       y += cellH;
     }
 
-    // Totals row (1 row × 2 cells)
+    // Totals row (1 row ├ù 2 cells)
     const sumGrade = rows.reduce((acc, r) => {
       const v = Number.parseFloat(r.grade ?? "");
       return acc + (Number.isFinite(v) && v > 0 ? v : 0);
@@ -434,8 +468,8 @@ function buildStudentPdf(rows: Row[]) {
     doc.rect(left, y, half, tall, "FD");
     doc.setFont("Majalla", "bold");
     doc.setFontSize(15);
-    doc.text(shapeReorder(doc, `مجموع درجات الطالب: ${sumGrade} من ${sumMax}`), right - half / 2, y + 23, { align: "center", ...BIDI_PASSTHROUGH });
-    doc.text(shapeReorder(doc, `النسبة المئوية: ${pctStr}%`), left + half / 2, y + 23, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, `┘à╪ش┘à┘ê╪╣ ╪»╪▒╪ش╪د╪ز ╪د┘╪╖╪د┘╪ذ: ${sumGrade} ┘à┘ ${sumMax}`), right - half / 2, y + 23, { align: "center", ...BIDI_PASSTHROUGH });
+    doc.text(shapeReorder(doc, `╪د┘┘╪│╪ذ╪ر ╪د┘┘à╪خ┘ê┘è╪ر: ${pctStr}%`), left + half / 2, y + 23, { align: "center", ...BIDI_PASSTHROUGH });
   }
 
   return Buffer.from(doc.output("arraybuffer"));
