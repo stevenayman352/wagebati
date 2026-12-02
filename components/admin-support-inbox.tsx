@@ -215,7 +215,7 @@ export function AdminSupportInbox({ rows }: { rows: InboxRow[] }) {
                   page layout on narrow screens.
                 */}
                 <span className="mt-0.5 block max-w-full truncate text-xs text-muted-foreground">
-                  {t.lastMessage || "��� �����"}
+                  {t.lastMessage || "مفيش رسائل"}
                 </span>
               </span>
 
