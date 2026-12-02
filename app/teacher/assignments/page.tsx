@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { cacheLife, cacheTag } from "next/cache";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +15,7 @@ import {
   studentHasActivity
 } from "@/lib/homework-students";
 import { isTeacherStatusKey, type TeacherStatusKey } from "@/lib/assignment-status";
-import { fetchAll } from "@/lib/supabase/fetch-all";
+import { fetchAll, fetchAllInChunks } from "@/lib/supabase/fetch-all";
 import { formatAppDate } from "@/lib/dates";
 import { ActiveHomeworksView, type ActiveHomeworkItem } from "@/components/active-homeworks-view";
 
@@ -34,30 +35,25 @@ type ConversationRow = {
   student_id: string;
   status: string;
   closed_by: string | null;
-  grades?: { grade: number } | null;
-  submissions?: { count: number }[] | null;
 };
 
-async function loadTeacherAssignments(profileId: string, role: string) {
+async function loadTeacherAssignments(profileId: string, sessionToken: string) {
   "use cache: private";
   cacheTag(`assignments:${profileId}`);
   cacheLife({ stale: 60 });
 
-  const supabase = await createSupabaseServerClient();
+  const userClient = createSupabaseTokenClient(sessionToken);
+  // Which assignments the caller may see is decided by RLS on the assignment
+  // read itself, so the separate class-membership lookup is gone. The reads
+  // keyed by those assignment/class ids go through the service-role client:
+  // the ids already prove ownership, and the per-row policy check is what made
+  // a 1,600-row conversation read cost seconds.
+  const admin = createSupabaseAdminClient();
 
-  let classIds: string[] | null = null;
-  if (role !== "admin") {
-    const { data } = await supabase.from("class_teachers").select("class_id").eq("teacher_id", profileId);
-    classIds = data?.map((c) => c.class_id as string) ?? [];
-  }
-
-  let assignmentQuery = supabase
+  const { data: raw, error } = await userClient
     .from("assignments")
-    .select("id, title, due_at, max_grade, status, class_id, classes!inner(name)")
-    .order("created_at", { ascending: false });
-  if (classIds)
-    assignmentQuery = assignmentQuery.in("class_id", classIds.length ? classIds : ["00000000-0000-0000-0000-000000000000"]);
-  const { data: raw, error } = await assignmentQuery;
+    .select("id, title, due_at, max_grade, status, class_id, created_at, classes!inner(name)")
+    .order("created_at", { ascending: true });
   if (error) throw new Error(`Failed to load assignments: ${error.message}`);
 
   const rows = (raw ?? []) as unknown as AssignmentRow[];
@@ -67,30 +63,84 @@ async function loadTeacherAssignments(profileId: string, role: string) {
   // max-rows cap that was silently truncating them. Fetch them paged, and add
   // student_id + enrollment so the counts are per student, not per
   // conversation.
-  const assignmentIds = rows.map((a) => a.id);
-  const conversations = assignmentIds.length
-    ? await fetchAll<ConversationRow>((range) =>
-        supabase
-          .from("conversations")
-          .select("id, assignment_id, student_id, status, closed_by, grades(grade), submissions(count)")
-          .in("assignment_id", assignmentIds)
-          .order("id")
-          .range(range.from, range.to)
-      )
-    : [];
-
   const pageClassIds = [...new Set(rows.map((a) => a.class_id).filter(Boolean))] as string[];
-  const enrollRes = pageClassIds.length
-    ? await supabase.from("class_students").select("class_id, student_id").in("class_id", pageClassIds)
-    : { data: [] };
 
-  const allConversationIds = conversations.map((c) => c.id);
-  const chatActive = await fetchStudentChatActivity(supabase, allConversationIds);
+  const publishedAssignmentIds = rows.filter((a) => a.status === "published").map((a) => a.id);
+
+  const [conversations, enrollRes, submittedRows, gradedRows] = await Promise.all([
+    publishedAssignmentIds.length
+      ? fetchAll<ConversationRow>((range) =>
+          admin
+            .from("conversations")
+            .select("id, assignment_id, student_id, status, closed_by", {
+              count: range.from === 0 ? "exact" : undefined
+            })
+            .in("assignment_id", publishedAssignmentIds)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as ConversationRow[]),
+    pageClassIds.length
+      ? admin.from("class_students").select("class_id, student_id").in("class_id", pageClassIds)
+      : Promise.resolve({ data: [] }),
+    // Submissions and grades are looked up by ASSIGNMENT rather than by
+    // conversation: there are far fewer assignments than conversations, and one
+    // bulk read per table replaces the per-row `grades(...)`/`submissions(count)`
+    // embeds that inflated the conversation payload. Drafts never count toward
+    // displayed student status totals, so skip their activity queries.
+    publishedAssignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(publishedAssignmentIds, (chunk, range) =>
+          admin
+            .from("submissions")
+            .select("conversation_id", { count: range.from === 0 ? "exact" : undefined })
+            .in("assignment_id", chunk)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as { conversation_id: string }[]),
+    publishedAssignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(publishedAssignmentIds, (chunk, range) =>
+          admin
+            .from("grades")
+            .select("conversation_id", { count: range.from === 0 ? "exact" : undefined })
+            .in("assignment_id", chunk)
+            .order("id")
+            .range(range.from, range.to)
+        )
+      : Promise.resolve([] as { conversation_id: string }[])
+  ]);
+
+  const submittedIds = new Set(submittedRows.map((row) => row.conversation_id));
+  const gradedIds = new Set(gradedRows.map((row) => row.conversation_id));
+
+  const classByAssignment = new Map(rows.map((a) => [a.id, a.class_id]));
+  const enrolledByClass = new Map<string, Set<string>>();
+  for (const e of (enrollRes.data ?? []) as { class_id: string; student_id: string }[]) {
+    const set = enrolledByClass.get(e.class_id) ?? new Set<string>();
+    set.add(e.student_id);
+    enrolledByClass.set(e.class_id, set);
+  }
+
+  // A conversation that already has a grade or a submission counts as activity
+  // whatever its messages say, so `hasStudentMessage` cannot change its status.
+  // Conversations of students who are no longer enrolled are skipped by
+  // `homeworkStudentStatuses` anyway, so their messages cannot change a count
+  // either. What remains is exactly the set whose messages decide the outcome.
+  const needsMessageScan = conversations
+    .filter((c) => !submittedIds.has(c.id) && !gradedIds.has(c.id))
+    .filter((c) => {
+      const classId = classByAssignment.get(c.assignment_id);
+      return Boolean(classId && enrolledByClass.get(classId)?.has(c.student_id));
+    })
+    .map((c) => c.id);
+  const chatActive = await fetchStudentChatActivity(admin, needsMessageScan);
 
   return {
     rows,
     conversations,
     enrollments: (enrollRes.data ?? []) as unknown as { class_id: string; student_id: string }[],
+    submittedIds: [...submittedIds],
+    gradedIds: [...gradedIds],
     chatActivityIds: [...chatActive]
   };
 }
@@ -100,11 +150,14 @@ export default async function TeacherAssignmentsPage({
 }: {
   searchParams: Promise<{ status?: string }>;
 }) {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { status } = await searchParams;
 
-  const { rows, conversations, enrollments, chatActivityIds } = await loadTeacherAssignments(profile.id, profile.role);
+  const { rows, conversations, enrollments, submittedIds, gradedIds, chatActivityIds } =
+    await loadTeacherAssignments(profile.id, accessToken);
   const chatActive = new Set(chatActivityIds);
+  const submitted = new Set(submittedIds);
+  const graded = new Set(gradedIds);
 
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
@@ -134,42 +187,45 @@ export default async function TeacherAssignmentsPage({
         student_id: c.student_id,
         status: c.status,
         closed_by: c.closed_by,
-        hasGrade:
-          c.grades?.grade !== undefined && c.grades?.grade !== null,
-        hasSubmission:
-          (Array.isArray(c.submissions) ? (c.submissions[0]?.count ?? 0) : 0) > 0 ||
-          chatActive.has(c.id),
+        hasGrade: graded.has(c.id),
+        hasSubmission: submitted.has(c.id),
         hasStudentMessage: chatActive.has(c.id)
       })),
       dueAt: a.due_at ?? null,
       nowMs
     });
 
-  const activeItems: ActiveHomeworkItem[] = rows
-    .filter(
-      (a) =>
-        a.status === "published" &&
-        (a.due_at === null || new Date(a.due_at).getTime() >= nowMs) &&
-        (conversationsByAssignment.get(a.id) ?? []).some((c) => c.status === "active")
-    )
-    .map((a) => {
-      const totals = statusTotals(studentEntries(a));
-      const statusCounts: Partial<Record<TeacherStatusKey, number>> = {};
-      for (const [key, count] of totals) statusCounts[key] = count;
-      return {
-        id: a.id,
-        title: a.title,
-        className: a.classes?.name ?? null,
-        due_at: a.due_at,
-        max_grade: a.max_grade,
-        total: studentEntries(a).size,
-        statusCounts
-      };
-    });
-
   const activeTab: TeacherStatusKey | "all" =
     status !== undefined && status !== "all" && isTeacherStatusKey(status) ? status : "all";
   const showActiveView = status !== undefined && (status === "all" || isTeacherStatusKey(status));
+
+  // Only the active tab renders these rows, so skip the whole computation on
+  // the default view instead of building it and discarding it. `studentEntries`
+  // is evaluated once per assignment: it used to run twice (totals + size).
+  const activeItems: ActiveHomeworkItem[] = showActiveView
+    ? rows
+        .filter(
+          (a) =>
+            a.status === "published" &&
+            (a.due_at === null || new Date(a.due_at).getTime() >= nowMs) &&
+            (conversationsByAssignment.get(a.id) ?? []).some((c) => c.status === "active")
+        )
+        .map((a) => {
+          const entries = studentEntries(a);
+          const totals = statusTotals(entries);
+          const statusCounts: Partial<Record<TeacherStatusKey, number>> = {};
+          for (const [key, count] of totals) statusCounts[key] = count;
+          return {
+            id: a.id,
+            title: a.title,
+            className: a.classes?.name ?? null,
+            due_at: a.due_at,
+            max_grade: a.max_grade,
+            total: entries.size,
+            statusCounts
+          };
+        })
+    : [];
 
   const formatDue = (due: string | null) => {
     if (!due) return "بدون موعد";
@@ -201,17 +257,16 @@ export default async function TeacherAssignmentsPage({
         ) : (
         <div className="grid gap-2.5">
           {rows.map((a) => {
-            const entries = studentEntries(a);
+            const isDraft = a.status === "draft";
+            const assignmentConversations = conversationsByAssignment.get(a.id) ?? [];
+            const entries = isDraft ? new Map() : studentEntries(a);
             const submittedCount = [...entries.values()].filter(studentHasActivity).length;
             const notSubmittedCount = entries.size - submittedCount;
-            const isDraft = a.status === "draft";
-            const hasActiveConversation = (conversationsByAssignment.get(a.id) ?? []).some(
-              (c) => c.status === "active"
-            );
+            const hasActiveConversation = !isDraft && assignmentConversations.some((c) => c.status === "active");
             const ended =
               !isDraft &&
               ((a.due_at !== null && new Date(a.due_at).getTime() < nowMs) ||
-                ((conversationsByAssignment.get(a.id) ?? []).length > 0 && !hasActiveConversation));
+                (assignmentConversations.length > 0 && !hasActiveConversation));
             return (
               <Link
                 key={a.id}
@@ -233,7 +288,7 @@ export default async function TeacherAssignmentsPage({
                       {a.classes?.name ? `فصل ${a.classes.name}` : "بدون صف"}
                     </div>
                     <div className="text-xs text-muted-foreground">الدرجة: {a.max_grade} من {a.max_grade}</div>
-                    <div className="text-xs text-muted-foreground">التسليم: {formatDue(a.due_at)}</div>
+                    <div className="text-xs text-muted-foreground">اخر موعد للتسليم: {formatDue(a.due_at)}</div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">
                         {submittedCount} طالب سلموا
@@ -258,7 +313,7 @@ export default async function TeacherAssignmentsPage({
         </div>
         )}
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

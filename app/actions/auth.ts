@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { updateTag } from "next/cache";
 import { cookies } from "next/headers";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -19,12 +20,12 @@ export async function signInAction(formData: FormData) {
   const admin = createSupabaseAdminClient();
   const { data: account } = await admin
     .from("profiles")
-    .select("id, role, email, is_active, must_change_password")
+    .select("id, role, email, is_active, must_change_password, deleted_at")
     .eq("code", code)
     .maybeSingle();
 
   // Fail generically so we never reveal whether a code exists.
-  if (!account || !account.is_active) {
+  if (!account || !account.is_active || account.deleted_at) {
     redirect("/login?error=invalid_credentials");
   }
 
@@ -102,6 +103,11 @@ export async function changePasswordAction(formData: FormData) {
       last_login_at: new Date().toISOString() 
     })
     .eq("id", user.id);
+
+  // The profile is cached (tagged per user). Without this the redirect below
+  // would read the cached `must_change_password: true` and bounce straight back
+  // to the change-password screen.
+  updateTag(`profile:${user.id}`);
 
   const profile = await getCurrentProfile();
   if (!profile) redirect("/login");

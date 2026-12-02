@@ -4,8 +4,8 @@ import { AdminLayout } from "@/components/admin-layout";
 import { AdminSection } from "@/components/admin-section";
 import { AdminSupportInbox } from "@/components/admin-support-inbox";
 import { AdminSupportSearch } from "@/components/admin-support-search";
-import { requireRole } from "@/lib/auth";
-import { supportUnreadCounts, supportUnreadTotal } from "@/lib/support/reader";
+import { requireSession } from "@/lib/auth";
+import { supportUnreadCounts, supportUnreadTotal, readerKeyForProfile } from "@/lib/support/reader";
 import { loadSupportInbox } from "@/lib/support/queries";
 
 export const metadata = { title: "الدعم" };
@@ -33,14 +33,14 @@ export default async function AdminSupportPage({
 }: {
   searchParams: Promise<{ filter?: string; q?: string }>;
 }) {
-  const profile = await requireRole(["admin"]);
+  const { profile, accessToken } = await requireSession(["admin"]);
   const { filter, q } = await searchParams;
   const active: Filter = isFilter(filter) ? filter : "all";
   const query = (q ?? "").slice(0, 120);
 
   const [unreadCounts, supportUnread] = await Promise.all([
     supportUnreadCounts(profile),
-    supportUnreadTotal(profile)
+    supportUnreadTotal(readerKeyForProfile(profile), accessToken)
   ]);
 
   const all = await loadSupportInbox(unreadCounts, query);

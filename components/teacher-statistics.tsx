@@ -7,6 +7,7 @@ import {
   BarChart3,
   CalendarDays,
   ChevronUp,
+  Copy,
   MessagesSquare,
   School,
   Sparkles,
@@ -19,11 +20,14 @@ import { cn } from "@/lib/utils";
 
 export type StatsStudent = {
   id: string;
-  name: string;
-  code: string;
   /** Null when the student never opened the homework — the link targets their profile page instead. */
   conversationId: string | null;
-  href: string;
+};
+
+/** Shared once per payload instead of repeating name/code on every assignment. */
+export type StatsProfile = {
+  name: string;
+  code: string;
 };
 
 export type HomeworkStat = {
@@ -32,6 +36,8 @@ export type HomeworkStat = {
   dueAt: string | null;
   ended: boolean;
   className: string | null;
+  /** Used to build the profile link for students who never opened the homework. */
+  classId: string | null;
   teacherNames: string[];
   counts: Record<TeacherStatusKey, number>;
   students: Record<TeacherStatusKey, StatsStudent[]>;
@@ -124,12 +130,38 @@ function StatusCard({
   );
 }
 
-export function TeacherStatistics({ homeworkStats }: { homeworkStats: HomeworkStat[] }) {
+export function TeacherStatistics({
+  homeworkStats,
+  profiles
+}: {
+  homeworkStats: HomeworkStat[];
+  profiles: Record<string, StatsProfile>;
+}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeStatus, setActiveStatus] = useState<TeacherStatusKey | null>(null);
+  const [copiedFor, setCopiedFor] = useState<string | null>(null);
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const selected = homeworkStats.find((h) => h.id === selectedId) ?? null;
+  const copyKey = activeStatus ? `${selectedId}:${activeStatus}` : null;
+  const copied = copiedFor === copyKey && copyKey !== null;
+
+  const copyActiveNames = async () => {
+    if (!selected || !activeStatus || !copyKey) return;
+    const students = selected.students[activeStatus];
+    const header = `${selected.className ?? "بدون صف"}\n${STATUS_LABEL[activeStatus]}`;
+    const names = students
+      .map((s, i) => `${i + 1}. ${profiles[s.id]?.name ?? "طالب"}`)
+      .join("\n");
+    const text = names ? `${header}\n\n${names}` : header;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedFor(copyKey);
+      window.setTimeout(() => setCopiedFor((prev) => (prev === copyKey ? null : prev)), 2000);
+    } catch {
+      setCopiedFor((prev) => (prev === copyKey ? null : prev));
+    }
+  };
 
   useEffect(() => {
     if (!selectedId) return;
@@ -142,9 +174,24 @@ export function TeacherStatistics({ homeworkStats }: { homeworkStats: HomeworkSt
       <div className="flex flex-col items-center gap-3 rounded-[var(--radius-lg)] border border-dashed border-border bg-card/50 p-12 text-center">
         <BarChart3 className="size-10 text-primary/30" />
         <p className="text-sm text-muted-foreground">لا توجد واجبات منشورة بعد لعرض إحصائياتها.</p>
-      </div>
-    );
-  }
+      <AnimatePresence>
+        {copied ? (
+          <motion.div
+            key="copy-toast"
+            initial={{ opacity: 0, y: 24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 24 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-border/80 bg-card px-4 py-2 text-sm font-semibold shadow-raise"
+            dir="rtl"
+          >
+            تم النسخ
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
+  );
+}
 
   return (
     <div className="grid gap-4">
@@ -318,7 +365,11 @@ export function TeacherStatistics({ homeworkStats }: { homeworkStats: HomeworkSt
               >
                 {activeStatus ? (
                   <div className="rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card md:p-5">
-                    <StudentHeader statusKey={activeStatus} count={selected.students[activeStatus].length} />
+                    <StudentHeader
+                      statusKey={activeStatus}
+                      count={selected.students[activeStatus].length}
+                      onCopy={copyActiveNames}
+                    />
                     {selected.students[activeStatus].length === 0 ? (
                       <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/40 p-8 text-center">
                         <MessagesSquare className="size-8 text-muted-foreground/40" />
@@ -326,28 +377,34 @@ export function TeacherStatistics({ homeworkStats }: { homeworkStats: HomeworkSt
                       </div>
                     ) : (
                       <div className="grid gap-2 sm:grid-cols-2">
-                        {selected.students[activeStatus].map((s, i) => (
-                          <motion.div
-                            key={s.href}
-                            initial={{ opacity: 0, x: 24 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: Math.min(i * 0.04, 0.4), duration: 0.28, ease: "easeOut" }}
-                          >
-                            <Link
-                              href={s.href}
-                              className="group flex items-center gap-3 rounded-xl border border-border/70 bg-card p-3 transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-raise active:translate-y-0"
+                        {selected.students[activeStatus].map((s, i) => {
+                          const name = profiles[s.id]?.name ?? "طالب";
+                          const href = s.conversationId
+                            ? `/teacher/conversations/${s.conversationId}`
+                            : `/teacher/classes/${selected.classId}/students/${s.id}`;
+                          return (
+                            <motion.div
+                              key={s.id}
+                              initial={{ opacity: 0, x: 24 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ delay: Math.min(i * 0.04, 0.4), duration: 0.28, ease: "easeOut" }}
                             >
-                              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-extrabold text-primary">
-                                {s.name.trim().charAt(0) ?? "؟"}
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate text-sm font-bold">{s.name}</span>
-                                <span className="block text-xs text-muted-foreground">الكود: {s.code || "—"}</span>
-                              </span>
-                              <ChevronUp className="size-4 rotate-180 shrink-0 text-muted-foreground transition-transform group-hover:-translate-x-0.5" />
-                            </Link>
-                          </motion.div>
-                        ))}
+                              <Link
+                                href={href}
+                                className="group flex items-center gap-3 rounded-xl border border-border/70 bg-card p-3 transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-raise active:translate-y-0"
+                              >
+                                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-extrabold text-primary">
+                                  {name.trim().charAt(0) ?? "؟"}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-sm font-bold">{i + 1}. {name}</span>
+                                  <span className="block text-xs text-muted-foreground">الكود: {profiles[s.id]?.code || "—"}</span>
+                                </span>
+                                <ChevronUp className="size-4 rotate-180 shrink-0 text-muted-foreground transition-transform group-hover:-translate-x-0.5" />
+                              </Link>
+                            </motion.div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -366,17 +423,37 @@ export function TeacherStatistics({ homeworkStats }: { homeworkStats: HomeworkSt
   );
 }
 
-function StudentHeader({ statusKey, count }: { statusKey: TeacherStatusKey; count: number }) {
+function StudentHeader({
+  statusKey,
+  count,
+  onCopy
+}: {
+  statusKey: TeacherStatusKey;
+  count: number;
+  onCopy?: () => void;
+}) {
   const { Icon, cls } = statusVisual(statusKey);
   return (
     <div className="mb-3 flex items-center justify-between gap-3">
-      <div className="flex items-center gap-2">
-        <span className={cn("flex size-7 items-center justify-center rounded-full", cls)}>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className={cn("flex size-7 shrink-0 items-center justify-center rounded-full", cls)}>
           <Icon className="size-4" />
         </span>
-        <h3 className="text-[var(--text-h3)] font-bold">طلاب {STATUS_LABEL[statusKey]}</h3>
+        <h3 className="truncate text-[var(--text-h3)] font-bold">طلاب {STATUS_LABEL[statusKey]}</h3>
+        {onCopy ? (
+          <button
+            type="button"
+            onClick={onCopy}
+            disabled={count === 0}
+            aria-label="نسخ الأسماء"
+            title="نسخ الأسماء"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Copy className="size-4" />
+          </button>
+        ) : null}
       </div>
-      <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-bold text-muted-foreground">
+      <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-bold text-muted-foreground">
         {count}
       </span>
     </div>

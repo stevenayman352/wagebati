@@ -57,14 +57,14 @@ describe("videoMediaSchema", () => {
     expect(res.success).toBe(false);
   });
 
-  it("accepts a video of any size (no client ceiling)", () => {
+  it("rejects a video above the 2 GB ceiling", () => {
     const res = videoMediaSchema.safeParse({
       path: "v/big.mp4",
       name: "big.mp4",
       mime: "video/mp4",
-      size: 10 * 1024 * 1024 * 1024
+      size: PLATFORM_MAX_BYTES + 1
     });
-    expect(res.success).toBe(true);
+    expect(res.success).toBe(false);
   });
 });
 
@@ -181,7 +181,7 @@ describe("gradeSchema", () => {
 });
 
 describe("assignmentSchema", () => {
-  it("defaults maxGrade to 20 and accepts an ISO dueAt", () => {
+  it("defaults maxGrade to 10 and accepts an ISO dueAt", () => {
     const res = assignmentSchema.safeParse({
       classId: UUID,
       title: "حفظ سورة النبأ",
@@ -191,7 +191,7 @@ describe("assignmentSchema", () => {
     });
     expect(res.success).toBe(true);
     if (res.success) {
-      expect(res.data.maxGrade).toBe(20);
+      expect(res.data.maxGrade).toBe(10);
       expect(res.data.dueAt).toBe("2026-09-05T23:59:00.000Z");
     }
   });
@@ -348,15 +348,15 @@ describe("submissionSchema media presence", () => {
     expect(res.success).toBe(true);
   });
 
-  it("accepts a large video at the schema level (no size ceiling)", () => {
+  it("rejects a video above the 2 GB ceiling", () => {
     const res = submissionSchema.safeParse({
       conversationId: UUID,
       attempt: 1,
-      video: { path: "s.png", name: "s", mime: "video/mp4", size: 5 * 1024 * 1024 * 1024 + 1 },
+      video: { path: "s.mp4", name: "s.mp4", mime: "video/mp4", size: PLATFORM_MAX_BYTES + 1 },
       voice: null,
       imagesJson: "[]"
     });
-    expect(res.success).toBe(true);
+    expect(res.success).toBe(false);
   });
 });
 

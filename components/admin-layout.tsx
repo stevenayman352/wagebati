@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { AdminSidebar } from "@/components/admin-sidebar";
 import { AdminMobileMenu } from "@/components/admin-mobile-menu";
-import { supportUnreadTotal } from "@/lib/support/reader";
+import { supportUnreadTotal, readerKeyForProfile } from "@/lib/support/reader";
+import { getSessionAccessToken } from "@/lib/auth";
 import type { Profile } from "@/lib/types";
 
 /**
@@ -26,7 +27,10 @@ export async function AdminLayout({
   supportUnread?: number;
   children: ReactNode;
 }) {
-  const resolvedSupportUnread = supportUnread ?? (await supportUnreadTotal(profile));
+  const accessToken = await getSessionAccessToken();
+  const resolvedSupportUnread =
+    supportUnread ??
+    (accessToken ? await supportUnreadTotal(readerKeyForProfile(profile), accessToken) : 0);
 
   return (
     <div dir="rtl" className="min-h-dvh md:flex">
@@ -45,7 +49,7 @@ export async function AdminLayout({
           </div>
         </header>
 
-        <main className="animate-page-in mx-auto max-w-5xl px-4 py-6 md:px-8">{children}</main>
+        <main className="animate-page-in mx-auto w-full max-w-5xl overflow-x-hidden px-4 py-6 md:px-8">{children}</main>
       </div>
     </div>
   );

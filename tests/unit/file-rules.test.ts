@@ -18,8 +18,8 @@ function fakeFile(type: string, size: number, name = "clip.mp4"): File {
 }
 
 describe("platform ceiling", () => {
-  it("has no client-side ceiling (videos are compressed instead)", () => {
-    expect(PLATFORM_MAX_BYTES).toBe(Infinity);
+  it("uses the configured 2 GB ceiling", () => {
+    expect(PLATFORM_MAX_BYTES).toBe(2 * 1024 ** 3);
   });
 
   it("leaves headroom under the ceiling for compressed output", () => {
@@ -32,7 +32,7 @@ describe("platform ceiling", () => {
 });
 
 describe("MIME_LIMITS / per-kind limits", () => {
-  it("caps video at the real platform ceiling, not an aspirational 5GB", () => {
+  it("caps video at the configured 2 GB ceiling", () => {
     expect(MIME_LIMITS.video.maxBytes).toBe(PLATFORM_MAX_BYTES);
   });
 
@@ -140,9 +140,9 @@ describe("validateUploadFile", () => {
     expect(validateUploadFile(fakeFile("video/mp4", PLATFORM_MAX_BYTES)).ok).toBe(true);
   });
 
-  it("accepts a video of any size", () => {
-    const res = validateUploadFile(fakeFile("video/mp4", 10 * 1024 * 1024 * 1024));
-    expect(res.ok).toBe(true);
+  it("rejects a video above the 2 GB ceiling", () => {
+    const res = validateUploadFile(fakeFile("video/mp4", PLATFORM_MAX_BYTES + 1));
+    expect(res.ok).toBe(false);
   });
 
   it("rejects an image over 10MB even though video allows the ceiling", () => {

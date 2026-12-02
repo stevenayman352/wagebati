@@ -9,7 +9,15 @@ import { fetchAll } from "@/lib/supabase/fetch-all";
 import { removeGradeRow, writeGradeRow } from "@/lib/admin-grades";
 import { accountSchema, classSchema, codeSchema, gradeSchema, uuidSchema } from "@/lib/validators";
 import { accountEmailForCode, generateAccountCode } from "@/lib/accounts";
-import { MAX_IMPORT_FILE_BYTES, parseImportFile, validateImportRows } from "@/lib/import-accounts";
+import {
+  MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_ROWS,
+  buildImportPreview,
+  parseImportFile,
+  type ImportPreviewRow,
+  type ParsedImportRow,
+  type ValidImportRow
+} from "@/lib/import-accounts";
 import {
   MAX_TRANSFER_FILE_BYTES,
   isCrossYearTransfer,
@@ -26,15 +34,30 @@ import {
   type TransferGradePlan,
   type TransferGradePreview
 } from "@/lib/transfer-grades";
-import type { ActionState, AssignmentMatch, ImportIssue } from "@/lib/types";
+import type { ActionState, AssignmentMatch, CodeCheckResult, ImportIssue } from "@/lib/types";
 import { verifyAdminPasswordAction } from "@/app/actions/auth";
+import { sanitizeActionErrorMessage } from "@/lib/action-error";
+import { isUndoExpired } from "@/lib/activity-log";
+import { logActivity } from "@/lib/activity-log-server";
+import {
+  getUndoMetadata,
+  restoreAccount,
+  restoreClass,
+  softDeleteAccount,
+  softDeleteClass,
+  type AccountLinkSnapshot
+} from "@/lib/admin-undo";
 
-function invalidateAdminCaches(adminId: string) {
+function invalidateAdminCaches(adminId: string, profileIds: string[] = []) {
   updateTag(`admin-home:${adminId}`);
   updateTag(`accounts:${adminId}`);
   updateTag(`classes:${adminId}`);
   updateTag(`transfer:${adminId}`);
   updateTag(`grades:${adminId}`);
+  // `readProfile` is cached on the server and tagged per user, so an account
+  // change (deactivate, password reset, code change, delete) has to drop that
+  // entry or the affected user keeps seeing the old profile until it expires.
+  for (const id of profileIds) updateTag(`profile:${id}`);
 }
 
 export async function createAccountAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -50,16 +73,36 @@ export async function createAccountAction(_: ActionState, formData: FormData): P
   const data = parsed.data;
 
   const admin = createSupabaseAdminClient();
-  const available = await ensureUniqueCode(admin, data.code ?? generateAccountCode());
-  if (!available.ok) return { ok: false, message: available.message ?? "تعذر إنشاء الحساب." };
 
-  const email = accountEmailForCode(available.code!);
+  // A code the admin typed must be free; silently generating a different one
+  // would hand the account a code the admin never saw. Empty means "auto".
+  let code: string;
+  if (data.code) {
+    const { data: owner, error: ownerError } = await admin
+      .from("profiles")
+      .select("full_name")
+      .eq("code", data.code)
+      .maybeSingle();
+    if (ownerError) return { ok: false, message: sanitizeActionErrorMessage("admin.createAccount.checkCode", ownerError, "تعذر التحقق من الكود.") };
+    if (owner) {
+      return { ok: false, message: `الكود مستخدم بالفعل لـ ${owner.full_name}. اختر كودًا آخر.` };
+    }
+    code = data.code;
+  } else {
+    const generated = await ensureUniqueCode(admin, generateAccountCode());
+    if (!generated.ok || !generated.code) {
+      return { ok: false, message: generated.message ?? "تعذر إنشاء الحساب." };
+    }
+    code = generated.code;
+  }
+
+  const email = accountEmailForCode(code);
 
   const { data: authUser, error } = await admin.auth.admin.createUser({
     email,
     password: data.password,
     email_confirm: true,
-    user_metadata: { full_name: data.fullName, role: data.role, code: available.code }
+    user_metadata: { full_name: data.fullName, role: data.role, code }
   });
 
   if (error || !authUser.user) return { ok: false, message: error?.message ?? "تعذر إنشاء الحساب." };
@@ -68,14 +111,14 @@ export async function createAccountAction(_: ActionState, formData: FormData): P
     id: authUser.user.id,
     full_name: data.fullName,
     email,
-    code: available.code!,
+    code,
     role: data.role,
     is_active: true,
     must_change_password: true,
     initial_password: data.password
   });
 
-  if (profileError) return { ok: false, message: profileError.message };
+  if (profileError) return { ok: false, message: sanitizeActionErrorMessage("admin.createAccount.profile", profileError, "تعذر إنشاء الحساب.") };
 
   const userId = authUser.user.id;
 
@@ -97,9 +140,65 @@ export async function createAccountAction(_: ActionState, formData: FormData): P
     }
   }
 
-invalidateAdminCaches(profile.id);
-revalidatePath("/admin");
-  return { ok: true, message: `تم إنشاء الحساب، كود الدخول: ${available.code}` };
+  const classLinks: AccountLinkSnapshot[] = [];
+  if (data.role === "student") {
+    const single = String(formData.get("classId") ?? "").trim();
+    if (single) classLinks.push({ classId: single, className: "", membership: "student" });
+  } else if (data.role === "teacher") {
+    for (const classId of formData.getAll("classIds").map((v) => String(v).trim()).filter(Boolean)) {
+      classLinks.push({ classId, className: "", membership: "teacher" });
+    }
+  }
+
+  invalidateAdminCaches(profile.id);
+  revalidatePath("/admin");
+  await logActivity(profile, {
+    action: "account.create",
+    entityType: "account",
+    entityId: userId,
+    entityLabel: `${data.fullName} (${code})`,
+    description: `تم إنشاء حساب ${data.role === "admin" ? "أدمن" : data.role === "teacher" ? "مُدرّس" : "طالب"}`,
+    metadata: { code, role: data.role, fullName: data.fullName, classLinks },
+    undoable: true
+  });
+  return { ok: true, message: `تم إنشاء الحساب، كود الدخول: ${code}` };
+}
+
+/**
+ * Admin-only: called while typing the code in the create-account form. Returns
+ * whether the code is free and, when it is taken, the name of its owner.
+ */
+export async function checkAccountCodeAction(rawCode: string): Promise<CodeCheckResult> {
+  await requireRole(["admin"]);
+
+  const parsed = codeSchema.safeParse(rawCode);
+  if (!parsed.success) {
+    return {
+      valid: false,
+      available: false,
+      message: "كود غير صالح (٤-٢٤ حرفًا إنجليزيًا أو أرقامًا فقط)."
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data, error } = await admin
+    .from("profiles")
+    .select("full_name")
+    .eq("code", parsed.data)
+    .maybeSingle();
+
+  if (error) {
+    return { valid: true, available: false, message: "تعذر التحقق من الكود، حاول مجددًا." };
+  }
+  if (data) {
+    return {
+      valid: true,
+      available: false,
+      ownerName: String(data.full_name ?? ""),
+      message: `الكود مستخدم بالفعل لـ ${data.full_name}.`
+    };
+  }
+  return { valid: true, available: true, message: "الكود متاح." };
 }
 
 export async function importAccountsAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -125,23 +224,194 @@ export async function importAccountsAction(_: ActionState, formData: FormData): 
   }
 
   const admin = createSupabaseAdminClient();
-  const [{ data: existing }, { data: classRows }] = await Promise.all([
-    admin.from("profiles").select("code"),
-    admin.from("classes").select("id, name")
+  try {
+    const lookups = await loadImportLookups(admin);
+    const preview = buildImportPreview(parsed.rows, {
+      existingAccounts: lookups.existingAccounts,
+      classNames: lookups.classNames
+    });
+    const { valid, issues } = previewToValidRows(preview.rows);
+    const result = await createImportedAccounts(admin, valid, lookups.classIdByName);
+    const reported = [...issues, ...result.issues];
+    for (const account of result.accounts) {
+      await logActivity(profile, {
+        action: "account.create",
+        entityType: "account",
+        entityId: account.id,
+        entityLabel: `${account.name} (${account.code})`,
+        description: "تم إنشاء الحساب عبر الاستيراد",
+        metadata: { code: account.code, role: account.role, fullName: account.name, source: "import", classLinks: account.classId ? [{ classId: account.classId, className: "", membership: account.role === "teacher" ? "teacher" : "student" }] : [] },
+        undoable: true
+      });
+    }
+
+    invalidateAdminCaches(profile.id);
+    revalidatePath("/admin");
+    const summary = `تم إنشاء ${result.created} من أصل ${parsed.rows.length} حساب.`;
+    return {
+      ok: result.created > 0,
+      message: reported.length > 0 ? `${summary} مرفوض: ${reported.length}.` : summary,
+      created: result.created,
+      rejected: reported.length,
+      issues: reported
+    };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "تعذر استيراد الحسابات." };
+  }
+}
+
+/**
+ * Parses the uploaded file and returns a per-row preview (nothing is created).
+ * Rows whose code already belongs to someone are reported with that owner's
+ * name so the admin can fix the code in the dialog before committing.
+ */
+export async function previewImportAccountsAction(_: ActionState, formData: FormData): Promise<ActionState> {
+  await requireRole(["admin"]);
+
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { ok: false, message: "اختر ملف إكسل أولًا." };
+  if (file.size > MAX_IMPORT_FILE_BYTES) return { ok: false, message: "حجم الملف أكبر من ٥ ميجابايت." };
+  const fileName = String(file.name ?? "").toLowerCase();
+  if (!fileName.endsWith(".xlsx") && !fileName.endsWith(".xls")) {
+    return { ok: false, message: "صيغة الملف غير مدعومة (.xlsx أو .xls فقط)." };
+  }
+
+  const parsed = await parseImportFile(await file.arrayBuffer());
+  if (parsed.fileError) return { ok: false, message: parsed.fileError };
+  if (parsed.headerError) return { ok: false, message: parsed.headerError };
+  if (parsed.rows.length === 0) {
+    return { ok: false, message: "لم يتم العثور على أي صفوف بيانات في أول ورقة." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  try {
+    const lookups = await loadImportLookups(admin);
+    const preview = buildImportPreview(parsed.rows, {
+      existingAccounts: lookups.existingAccounts,
+      classNames: lookups.classNames
+    });
+    return { ok: true, message: "", importPreview: preview };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "تعذر التحقق من البيانات الحالية." };
+  }
+}
+
+/**
+ * Second import phase: receives the (possibly edited) rows from the browser.
+ * Everything is re-validated against the live database before creating, so a
+ * code that became taken in the meantime is rejected, not trusted.
+ */
+export async function commitImportAccountsAction(_: ActionState, formData: FormData): Promise<ActionState> {
+  const profile = await requireRole(["admin"]);
+
+  const rows = parseImportRowsJson(String(formData.get("rowsJson") ?? ""));
+  if (!rows) return { ok: false, message: "بيانات الاستيراد غير صالحة." };
+  if (rows.length === 0) return { ok: false, message: "لا توجد صفوف للاستيراد." };
+  if (rows.length > MAX_IMPORT_ROWS) {
+    return { ok: false, message: `عدد الصفوف يتجاوز الحد المسموح (${MAX_IMPORT_ROWS}).` };
+  }
+
+  const admin = createSupabaseAdminClient();
+  try {
+    const lookups = await loadImportLookups(admin);
+    const preview = buildImportPreview(rows, {
+      existingAccounts: lookups.existingAccounts,
+      classNames: lookups.classNames
+    });
+    const { valid, issues } = previewToValidRows(preview.rows);
+    const result = await createImportedAccounts(admin, valid, lookups.classIdByName);
+    const reported = [...issues, ...result.issues];
+    for (const account of result.accounts) {
+      await logActivity(profile, {
+        action: "account.create",
+        entityType: "account",
+        entityId: account.id,
+        entityLabel: `${account.name} (${account.code})`,
+        description: "تم إنشاء الحساب عبر الاستيراد",
+        metadata: { code: account.code, role: account.role, fullName: account.name, source: "import", classLinks: account.classId ? [{ classId: account.classId, className: "", membership: account.role === "teacher" ? "teacher" : "student" }] : [] },
+        undoable: true
+      });
+    }
+
+    invalidateAdminCaches(profile.id);
+    revalidatePath("/admin");
+    revalidatePath("/admin/accounts");
+    const summary = `تم إنشاء ${result.created} من أصل ${rows.length} حساب.`;
+    return {
+      ok: result.created > 0,
+      message: reported.length > 0 ? `${summary} مرفوض: ${reported.length}.` : summary,
+      created: result.created,
+      rejected: reported.length,
+      issues: reported
+    };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "تعذر استيراد الحسابات." };
+  }
+}
+
+type ImportLookups = {
+  existingAccounts: Array<[string, string]>;
+  classNames: string[];
+  classIdByName: Map<string, string>;
+};
+
+async function loadImportLookups(admin: AdminClient): Promise<ImportLookups> {
+  const [accounts, classes] = await Promise.all([
+    fetchAll<{ code: string | null; full_name: string | null }>((range) =>
+      admin.from("profiles").select("code, full_name").order("id").range(range.from, range.to)
+    ),
+    fetchAll<{ id: string; name: string | null }>((range) =>
+      admin.from("classes").select("id, name").is("deleted_at", null).order("id").range(range.from, range.to)
+    )
   ]);
 
   const classIdByName = new Map<string, string>();
-  (classRows ?? []).forEach((row) => {
+  classes.forEach((row) => {
     const key = String(row.name ?? "").trim().toLowerCase();
     if (key) classIdByName.set(key, String(row.id));
   });
 
-  const { valid, issues } = validateImportRows(parsed.rows, {
-    existingCodes: (existing ?? []).map((r) => String(r.code ?? "")),
-    classNames: classIdByName.keys()
-  });
+  return {
+    existingAccounts: accounts.map((row) => [String(row.code ?? ""), String(row.full_name ?? "")]),
+    classNames: classes.map((row) => String(row.name ?? "")),
+    classIdByName
+  };
+}
 
-  const reported: ImportIssue[] = [...issues];
+function previewToValidRows(rows: ImportPreviewRow[]): { valid: ValidImportRow[]; issues: ImportIssue[] } {
+  const valid: ValidImportRow[] = [];
+  const issues: ImportIssue[] = [];
+
+  for (const row of rows) {
+    if (row.issues.length > 0) {
+      for (const issue of row.issues) {
+        issues.push({ ...issue, name: row.name, code: row.code });
+      }
+      continue;
+    }
+    if (!row.resolvedRole) continue;
+    valid.push({
+      row: row.row,
+      code: row.code,
+      name: row.name,
+      role: row.resolvedRole,
+      className: row.className === "" ? null : row.className,
+      password: row.password
+    });
+  }
+
+  return { valid, issues };
+}
+
+type CreatedImportAccount = { id: string; name: string; code: string; role: string; classId: string | null };
+
+async function createImportedAccounts(
+  admin: AdminClient,
+  valid: ValidImportRow[],
+  classIdByName: Map<string, string>
+): Promise<{ created: number; issues: ImportIssue[]; accounts: CreatedImportAccount[] }> {
+  const reported: ImportIssue[] = [];
+  const accounts: CreatedImportAccount[] = [];
   let created = 0;
 
   for (const row of valid) {
@@ -154,62 +424,70 @@ export async function importAccountsAction(_: ActionState, formData: FormData): 
     });
 
     if (error || !authUser.user) {
-      reported.push({ row: row.row, column: "file", message: `تعذر إنشاء الحساب: ${error?.message ?? "خطأ غير معروف"}` });
+      reported.push({ row: row.row, column: "file", message: `تعذر إنشاء الحساب: ${error?.message ?? "خطأ غير معروف"}`, name: row.name, code: row.code });
       continue;
     }
 
     const userId = authUser.user.id;
     const { error: profileError } = await admin.from("profiles").insert({
-      id: userId,
-      full_name: row.name,
-      email,
-      code: row.code,
-      role: row.role,
-      is_active: true,
-      must_change_password: true,
-      initial_password: row.password
+      id: userId, full_name: row.name, email, code: row.code, role: row.role,
+      is_active: true, must_change_password: true, initial_password: row.password
     });
-
     if (profileError) {
       await admin.auth.admin.deleteUser(userId);
-      reported.push({ row: row.row, column: "file", message: `تعذر حفظ الحساب: ${profileError.message}` });
+      console.error("[admin.importAccounts.profile]", profileError);
+      reported.push({ row: row.row, column: "file", message: "تعذر إنشاء الحساب.", name: row.name, code: row.code });
       continue;
     }
 
+    let linkedClassId: string | null = null;
     if (row.className) {
       const classId = classIdByName.get(row.className.trim().toLowerCase());
-      if (!classId) continue;
-      if (row.role === "student") {
-        const { error: linkError } = await admin
-          .from("class_students")
-          .upsert({ class_id: classId, student_id: userId });
-        if (linkError) {
-          reported.push({ row: row.row, column: "class", message: "تم إنشاء الحساب لكن فشل ربطه بالصف." });
-        }
+      if (!classId) {
+        reported.push({ row: row.row, column: "class", message: "تم إنشاء الحساب لكن فشل ربطه بالصف.", name: row.name, code: row.code });
+      } else if (row.role === "student") {
+        const { error: linkError } = await admin.from("class_students").upsert({ class_id: classId, student_id: userId });
+        if (linkError) reported.push({ row: row.row, column: "class", message: "تم إنشاء الحساب لكن فشل ربطه بالصف.", name: row.name, code: row.code });
+        else linkedClassId = classId;
       } else if (row.role === "teacher") {
-        const { error: linkError } = await admin
-          .from("class_teachers")
-          .upsert({ class_id: classId, teacher_id: userId });
-        if (linkError) {
-          reported.push({ row: row.row, column: "class", message: "تم إنشاء الحساب لكن فشل ربطه بالصف." });
-        }
+        const { error: linkError } = await admin.from("class_teachers").upsert({ class_id: classId, teacher_id: userId });
+        if (linkError) reported.push({ row: row.row, column: "class", message: "تم إنشاء الحساب لكن فشل ربطه بالصف.", name: row.name, code: row.code });
+        else linkedClassId = classId;
       }
     }
 
     created += 1;
+    accounts.push({ id: userId, name: row.name, code: row.code, role: row.role, classId: linkedClassId });
   }
 
-  invalidateAdminCaches(profile.id);
-  revalidatePath("/admin");
-  const rejected = reported.length;
-  const summary = `تم إنشاء ${created} من أصل ${parsed.rows.length} حساب.`;
-  return {
-    ok: created > 0,
-    message: rejected > 0 ? `${summary} مرفوض: ${rejected}.` : summary,
-    created,
-    rejected,
-    issues: reported
-  };
+  return { created, issues: reported, accounts };
+}
+
+function parseImportRowsJson(raw: string): ParsedImportRow[] | null {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(decoded)) return null;
+
+  const rows: ParsedImportRow[] = [];
+  for (let i = 0; i < decoded.length && i < MAX_IMPORT_ROWS; i++) {
+    const item = decoded[i];
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const rowNumber = Number(record.row);
+    rows.push({
+      row: Number.isFinite(rowNumber) ? rowNumber : i + 2,
+      code: String(record.code ?? "").trim().toLowerCase(),
+      name: String(record.name ?? "").trim(),
+      role: String(record.role ?? "").trim().toLowerCase(),
+      className: String(record.className ?? "").trim(),
+      password: String(record.password ?? "")
+    });
+  }
+  return rows;
 }
 
 async function ensureUniqueCode(
@@ -221,7 +499,7 @@ async function ensureUniqueCode(
       .from("profiles")
       .select("id", { count: "exact", head: true })
       .eq("code", preferredCode);
-    if (error) return { ok: false, message: error.message };
+    if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.ensureUniqueCode", error, "تعذر التحقق من الكود.") };
     if ((count ?? 0) === 0) return { ok: true, code: preferredCode };
     preferredCode = generateAccountCode();
   }
@@ -238,16 +516,28 @@ export async function createClassAction(_: ActionState, formData: FormData): Pro
   if (!parsed.success) return { ok: false, message: "تحقق من بيانات الصف." };
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("classes").insert({
-    name: parsed.data.name,
-    grade_label: parsed.data.gradeLabel,
-    created_by: profile.id
-  });
+  const { data: created, error } = await supabase
+    .from("classes")
+    .insert({
+      name: parsed.data.name,
+      grade_label: parsed.data.gradeLabel,
+      created_by: profile.id
+    })
+    .select("id, name, grade_label")
+    .single();
 
-if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.createClass", error, "تعذر إنشاء الصف.") };
   invalidateAdminCaches(profile.id);
   revalidatePath("/admin");
-  revalidatePath("/admin/classes");
+  await logActivity(profile, {
+    action: "class.create",
+    entityType: "class",
+    entityId: String(created?.id ?? ""),
+    entityLabel: parsed.data.name,
+    description: `تم إنشاء الصف ${parsed.data.name}`,
+    metadata: { name: parsed.data.name, gradeLabel: parsed.data.gradeLabel },
+    undoable: true
+  });
   return { ok: true, message: "تم إنشاء الصف." };
 }
 
@@ -267,7 +557,15 @@ export async function assignUserAction(_: ActionState, formData: FormData): Prom
       ? await supabase.from("class_teachers").upsert({ class_id: classId.data, teacher_id: userId.data })
       : await supabase.from("class_students").upsert({ class_id: classId.data, student_id: userId.data });
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.assignToClass", error, "تعذر تعيين المستخدم للصف.") };
+  await logActivity(profile, {
+    action: "class.assign",
+    entityType: "class",
+    entityId: classId.data,
+    entityLabel: classId.data,
+    description: `تم ربط مستخدم بالصف كـ ${role === "teacher" ? "مُدرّس" : "طالب"}`,
+    metadata: { userId: userId.data, role }
+  });
   invalidateAdminCaches(profile.id);
   revalidatePath("/admin");
   return { ok: true, message: "تم ربط المستخدم بالصف." };
@@ -289,10 +587,108 @@ export async function unassignUserAction(_: ActionState, formData: FormData): Pr
       ? await supabase.from("class_teachers").delete().eq("class_id", classId.data).eq("teacher_id", userId.data)
       : await supabase.from("class_students").delete().eq("class_id", classId.data).eq("student_id", userId.data);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.removeFromClass", error, "تعذر إزالة المستخدم من الصف.") };
+  await logActivity(profile, {
+    action: "class.unassign",
+    entityType: "class",
+    entityId: classId.data,
+    entityLabel: classId.data,
+    description: `تم فك ربط مستخدم من الصف`,
+    metadata: { userId: userId.data, role }
+  });
   invalidateAdminCaches(profile.id);
   revalidatePath("/admin");
   return { ok: true, message: "تم فك الربط." };
+}
+
+/**
+ * Admin-only: set the full list of classes a teacher belongs to from the
+ * accounts page. Adds missing class_teachers links and removes unchecked ones.
+ */
+export async function setTeacherClassesAction(_: ActionState, formData: FormData): Promise<ActionState> {
+  const profile = await requireRole(["admin"]);
+  const userId = uuidSchema.safeParse(formData.get("userId"));
+  if (!userId.success) return { ok: false, message: "طلب غير صالح." };
+
+  const classIds = [
+    ...new Set(
+      formData
+        .getAll("classIds")
+        .map((id) => uuidSchema.safeParse(id))
+        .filter((r) => r.success)
+        .map((r) => r.data)
+    )
+  ];
+
+  const admin = createSupabaseAdminClient();
+  const { data: target, error: targetError } = await admin
+    .from("profiles")
+    .select("id, role")
+    .eq("id", userId.data)
+    .single();
+  if (targetError || !target) return { ok: false, message: "الحساب غير موجود." };
+  if (target.role !== "teacher") return { ok: false, message: "يمكن ربط الصفوف بالمُدرّسين فقط." };
+
+  if (classIds.length > 0) {
+    const { data: existingClasses, error: classError } = await admin
+      .from("classes")
+      .select("id")
+      .is("deleted_at", null)
+      .in("id", classIds);
+    if (classError) return { ok: false, message: sanitizeActionErrorMessage("admin.updateTeacherClasses.classes", classError, "تعذر تحميل الصفوف.") };
+    if ((existingClasses ?? []).length !== classIds.length) {
+      return { ok: false, message: "بعض الصفوف غير موجودة." };
+    }
+  }
+
+  const { data: current, error: currentError } = await admin
+    .from("class_teachers")
+    .select("class_id")
+    .eq("teacher_id", userId.data);
+  if (currentError) return { ok: false, message: sanitizeActionErrorMessage("admin.updateTeacherClasses.current", currentError, "تعذر تحميل صفوف المدرس.") };
+
+  const currentIds = new Set((current ?? []).map((row) => String(row.class_id)));
+  const desiredIds = new Set(classIds);
+  const toAdd = classIds.filter((id) => !currentIds.has(id));
+  const toRemove = [...currentIds].filter((id) => !desiredIds.has(id));
+
+  if (toAdd.length === 0 && toRemove.length === 0) {
+    return { ok: true, message: "لا يوجد تغيير في الصفوف." };
+  }
+
+  if (toAdd.length > 0) {
+    const { error } = await admin
+      .from("class_teachers")
+      .upsert(toAdd.map((classId) => ({ class_id: classId, teacher_id: userId.data })));
+    if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.updateTeacherClasses.add", error, "تعذر تحديث صفوف المدرس.") };
+  }
+
+  if (toRemove.length > 0) {
+    const { error } = await admin
+      .from("class_teachers")
+      .delete()
+      .eq("teacher_id", userId.data)
+      .in("class_id", toRemove);
+    if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.updateTeacherClasses.remove", error, "تعذر تحديث صفوف المدرس.") };
+  }
+
+  await logActivity(profile, {
+    action: "teacher.classes.update",
+    entityType: "account",
+    entityId: userId.data,
+    entityLabel: userId.data,
+    description: `تم تحديث صفوف المُدرّس (${classIds.length})`,
+    metadata: { classIds, added: toAdd, removed: toRemove }
+  });
+  invalidateAdminCaches(profile.id);
+  invalidateAssignmentCaches(userId.data, []);
+  revalidatePath("/admin/accounts");
+  revalidatePath("/admin/classes");
+  revalidatePath("/admin/transfer");
+  return {
+    ok: true,
+    message: classIds.length > 0 ? `تم تحديث صفوف المُدرّس (${classIds.length}).` : "أُزيلت كل الصفوف من المُدرّس."
+  };
 }
 
 export async function toggleActiveAction(formData: FormData) {
@@ -303,9 +699,18 @@ export async function toggleActiveAction(formData: FormData) {
   if (!userId.success) redirect("/admin?error=invalid");
 
   const admin = createSupabaseAdminClient();
+  const { data: target } = await admin.from("profiles").select("id, full_name, code").eq("id", userId.data).maybeSingle();
   const { error } = await admin.from("profiles").update({ is_active: targetActive }).eq("id", userId.data);
   if (error) redirect("/admin/accounts?error=toggle_failed");
-  invalidateAdminCaches(profile.id);
+  await logActivity(profile, {
+    action: "account.toggle_active",
+    entityType: "account",
+    entityId: userId.data,
+    entityLabel: target ? `${target.full_name} (${target.code})` : userId.data,
+    description: targetActive ? "تم تفعيل الحساب" : "تم إيقاف الحساب",
+    metadata: { active: targetActive }
+  });
+  invalidateAdminCaches(profile.id, [userId.data]);
   revalidatePath("/admin");
   revalidatePath("/admin/accounts");
   redirect("/admin/accounts");
@@ -320,15 +725,23 @@ export async function resetPasswordAction(_: ActionState, formData: FormData): P
 
   const admin = createSupabaseAdminClient();
   const { error: authError } = await admin.auth.admin.updateUserById(userId.data, { password });
-  if (authError) return { ok: false, message: authError.message };
+  if (authError) return { ok: false, message: sanitizeActionErrorMessage("admin.resetPassword.auth", authError, "تعذر تغيير كلمة المرور.") };
 
   const { error: profileError } = await admin
     .from("profiles")
     .update({ must_change_password: true })
     .eq("id", userId.data);
-  if (profileError) return { ok: false, message: profileError.message };
+  if (profileError) return { ok: false, message: sanitizeActionErrorMessage("admin.resetPassword.profile", profileError, "تعذر تغيير كلمة المرور.") };
 
-  invalidateAdminCaches(profile.id);
+  const { data: target } = await admin.from("profiles").select("full_name, code").eq("id", userId.data).maybeSingle();
+  await logActivity(profile, {
+    action: "account.reset_password",
+    entityType: "account",
+    entityId: userId.data,
+    entityLabel: target ? `${target.full_name} (${target.code})` : userId.data,
+    description: "تمت إعادة تعيين كلمة المرور"
+  });
+  invalidateAdminCaches(profile.id, [userId.data]);
   revalidatePath("/admin");
   return { ok: true, message: "تمت إعادة تعيين كلمة المرور وسيُطلب تغييرها عند الدخول." };
 }
@@ -345,7 +758,7 @@ export async function updateCodeAction(_: ActionState, formData: FormData): Prom
   const admin = createSupabaseAdminClient();
   const { data: target, error: targetError } = await admin
     .from("profiles")
-    .select("id, role, code, email")
+    .select("id, role, code, email, full_name")
     .eq("id", userId.data)
     .single();
 
@@ -358,20 +771,28 @@ export async function updateCodeAction(_: ActionState, formData: FormData): Prom
     .select("id", { count: "exact", head: true })
     .eq("code", code.data)
     .neq("id", userId.data);
-  if (dupError) return { ok: false, message: dupError.message };
+  if (dupError) return { ok: false, message: sanitizeActionErrorMessage("admin.changeAccountCode.dup", dupError, "تعذر التحقق من الكود.") };
   if ((count ?? 0) > 0) return { ok: false, message: "الكود مستخدم بالفعل." };
 
   const email = accountEmailForCode(code.data);
   const { error: authError } = await admin.auth.admin.updateUserById(userId.data, { email });
-  if (authError) return { ok: false, message: authError.message };
+  if (authError) return { ok: false, message: sanitizeActionErrorMessage("admin.changeAccountCode.auth", authError, "تعذر تحديث كود الحساب.") };
 
   const { error: profileError } = await admin
     .from("profiles")
     .update({ code: code.data, email })
     .eq("id", userId.data);
-  if (profileError) return { ok: false, message: profileError.message };
+  if (profileError) return { ok: false, message: sanitizeActionErrorMessage("admin.changeAccountCode.profile", profileError, "تعذر تحديث كود الحساب.") };
 
-  invalidateAdminCaches(profile.id);
+  await logActivity(profile, {
+    action: "account.code.update",
+    entityType: "account",
+    entityId: userId.data,
+    entityLabel: `${target.full_name} (${target.code} → ${code.data})`,
+    description: `تم تعديل كود الطالب إلى ${code.data}`,
+    metadata: { oldCode: target.code, newCode: code.data }
+  });
+  invalidateAdminCaches(profile.id, [userId.data]);
   revalidatePath("/admin");
   revalidatePath("/admin/reset-password");
   return { ok: true, message: `تم تحديث كود الطالب: ${code.data}` };
@@ -390,24 +811,34 @@ export async function deleteAccountAction(_: ActionState, formData: FormData): P
   if (!verify.ok) return { ok: false, message: verify.message ?? "كلمة مرور الأدمن غير صحيحة" };
 
   const admin = createSupabaseAdminClient();
+  const { data: target } = await admin
+    .from("profiles")
+    .select("id, full_name, code, role, deleted_at")
+    .eq("id", userId.data)
+    .maybeSingle();
+  if (!target) return { ok: false, message: "الحساب غير موجود." };
+  if (target.deleted_at) return { ok: false, message: "الحساب محذوف بالفعل." };
 
-  await Promise.all([
-    admin.from("class_students").delete().eq("student_id", userId.data),
-    admin.from("class_teachers").delete().eq("teacher_id", userId.data),
-    admin.from("grades").delete().eq("graded_by", userId.data),
-    admin.from("assignment_attachments").delete().eq("uploaded_by", userId.data),
-    admin.from("assignments").delete().or(`teacher_id.eq.${userId.data},created_by.eq.${userId.data}`),
-    admin.from("classes").delete().eq("created_by", userId.data)
-  ]);
-  await admin.from("profiles").delete().eq("id", userId.data);
+  try {
+    const { links, wasActive } = await softDeleteAccount(admin, { id: target.id, role: target.role }, profile.id);
+    await logActivity(profile, {
+      action: "account.delete",
+      entityType: "account",
+      entityId: target.id,
+      entityLabel: `${target.full_name} (${target.code})`,
+      description: `تم حذف الحساب ${target.full_name}`,
+      metadata: { code: target.code, name: target.full_name, role: target.role, classLinks: links, wasActive },
+      undoable: true
+    });
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "تعذر حذف الحساب، حاول مجددًا." };
+  }
 
-  const { error } = await admin.auth.admin.deleteUser(userId.data);
-  if (error) return { ok: false, message: "تعذر حذف الحساب، حاول مجددًا." };
-
-  invalidateAdminCaches(profile.id);
+  invalidateAdminCaches(profile.id, [userId.data]);
   revalidatePath("/admin");
   revalidatePath("/admin/accounts");
-  return { ok: true, message: "تم حذف الحساب بنجاح." };
+  revalidatePath("/admin/classes");
+  return { ok: true, message: "تم حذف الحساب بنجاح. يمكن التراجع من سجل العمليات خلال 7 أيام." };
 }
 
 export async function bulkDeleteAccountsAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -427,28 +858,38 @@ export async function bulkDeleteAccountsAction(_: ActionState, formData: FormDat
   if (!verify.ok) return { ok: false, message: verify.message ?? "كلمة مرور الأدمن غير صحيحة" };
 
   const admin = createSupabaseAdminClient();
+  if (userIds.includes(profile.id)) return { ok: false, message: "لا يمكنك حذف حسابك الحالي." };
 
-  if (userIds.includes(profile.id)) {
-    return { ok: false, message: "لا يمكنك حذف حسابك الحالي." };
+  const { data: targets } = await admin
+    .from("profiles")
+    .select("id, full_name, code, role, deleted_at")
+    .in("id", userIds);
+
+  let deleted = 0;
+  for (const target of targets ?? []) {
+    if (target.deleted_at || target.id === profile.id) continue;
+    try {
+      const { links, wasActive } = await softDeleteAccount(admin, { id: target.id, role: target.role }, profile.id);
+      deleted += 1;
+      await logActivity(profile, {
+        action: "account.delete",
+        entityType: "account",
+        entityId: target.id,
+        entityLabel: `${target.full_name} (${target.code})`,
+        description: `تم حذف الحساب ${target.full_name} (حذف جماعي)`,
+        metadata: { code: target.code, name: target.full_name, role: target.role, classLinks: links, wasActive, bulk: true },
+        undoable: true
+      });
+    } catch (e) {
+      console.error("[admin] bulk delete failed", target.id, e);
+    }
   }
 
-  for (const userId of userIds) {
-    await Promise.all([
-      admin.from("class_students").delete().eq("student_id", userId),
-      admin.from("class_teachers").delete().eq("teacher_id", userId),
-      admin.from("grades").delete().eq("graded_by", userId),
-      admin.from("assignment_attachments").delete().eq("uploaded_by", userId),
-      admin.from("assignments").delete().or(`teacher_id.eq.${userId},created_by.eq.${userId}`),
-      admin.from("classes").delete().eq("created_by", userId)
-    ]);
-    await admin.from("profiles").delete().eq("id", userId);
-    await admin.auth.admin.deleteUser(userId);
-  }
-
-  invalidateAdminCaches(profile.id);
+  invalidateAdminCaches(profile.id, userIds);
   revalidatePath("/admin");
   revalidatePath("/admin/accounts");
-  return { ok: true, message: `تم حذف ${userIds.length} حساب بنجاح.` };
+  revalidatePath("/admin/classes");
+  return { ok: deleted > 0, message: `تم حذف ${deleted} حساب بنجاح. يمكن التراجع من سجل العمليات خلال 7 أيام.` };
 }
 
 export async function deleteClassAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -457,57 +898,29 @@ export async function deleteClassAction(_: ActionState, formData: FormData): Pro
   if (!classId.success) return { ok: false, message: "معرف الصف غير صالح." };
 
   const admin = createSupabaseAdminClient();
+  const { data: cls } = await admin
+    .from("classes")
+    .select("id, name, grade_label, deleted_at")
+    .eq("id", classId.data)
+    .maybeSingle();
+  if (!cls) return { ok: false, message: "الصف غير موجود." };
+  if (cls.deleted_at) return { ok: false, message: "الصف محذوف بالفعل." };
 
   try {
-    const { data: assignments } = await admin
-      .from("assignments")
-      .select("id")
-      .eq("class_id", classId.data);
-
-    if (assignments && assignments.length > 0) {
-      const assignmentIds = assignments.map((a) => a.id);
-
-      const { data: attachments } = await admin
-        .from("assignment_attachments")
-        .select("storage_path")
-        .in("assignment_id", assignmentIds);
-
-      const { data: submissions } = await admin
-        .from("submissions")
-        .select("video_path")
-        .in("assignment_id", assignmentIds);
-
-      const { data: conversations } = await admin
-        .from("conversations")
-        .select("id")
-        .in("assignment_id", assignmentIds);
-
-      const convIds = conversations?.map(c => c.id) ?? [];
-      const { data: messages } = await admin
-        .from("messages")
-        .select("storage_path")
-        .in("conversation_id", convIds);
-
-      const allPaths: Record<string, string[]> = {
-        "assignment-attachments": (attachments ?? []).map((a) => a.storage_path).filter(Boolean),
-        "submissions": (submissions ?? []).map((s) => s.video_path).filter(Boolean),
-        "message-media": (messages ?? []).map((m) => m.storage_path).filter(Boolean),
-      };
-
-      for (const [bucket, paths] of Object.entries(allPaths)) {
-        if (paths.length > 0) {
-          await admin.storage.from(bucket).remove(paths);
-        }
-      }
-    }
-
-    const { error } = await admin.from("classes").delete().eq("id", classId.data);
-    if (error) throw error;
-
+    const { wasActive } = await softDeleteClass(admin, classId.data, profile.id);
+    await logActivity(profile, {
+      action: "class.delete",
+      entityType: "class",
+      entityId: cls.id,
+      entityLabel: cls.name,
+      description: `تم حذف الصف ${cls.name}`,
+      metadata: { name: cls.name, gradeLabel: cls.grade_label, wasActive },
+      undoable: true
+    });
     invalidateAdminCaches(profile.id);
     revalidatePath("/admin");
     revalidatePath("/admin/classes");
-    return { ok: true, message: "تم حذف الصف وكافة البيانات المرتبطة به بنجاح." };
+    return { ok: true, message: "تم حذف الصف. يمكن التراجع من سجل العمليات خلال 7 أيام." };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : "تعذر حذف الصف." };
   }
@@ -574,7 +987,10 @@ async function purgeStudentClassConversations(admin: AdminClient, studentId: str
   }
 
   const { error } = await admin.from("conversations").delete().in("id", conversationIds);
-  if (error) throw new Error(error.message);
+  if (error) {
+    console.error("[admin.purgeConversations]", error);
+    throw new Error("تعذر حذف المحادثات.");
+  }
   return conversationIds.length;
 }
 
@@ -605,7 +1021,10 @@ async function transferStudent(
     .from("class_students")
     .select("class_id")
     .eq("student_id", studentId);
-  if (linkError) throw new Error(linkError.message);
+  if (linkError) {
+    console.error("[admin.removeStudentFromClasses.links]", linkError);
+    throw new Error("تعذر تحميل صفوف الطالب.");
+  }
 
   const currentClassIds = (linkRows ?? []).map((l) => String(l.class_id));
   const requested = options.sourceClassIds?.length ? options.sourceClassIds : currentClassIds;
@@ -641,8 +1060,12 @@ async function transferStudent(
     const { data: classRows, error } = await admin
       .from("classes")
       .select("id, grade_label")
+      .is("deleted_at", null)
       .in("id", classIdsToRemove);
-    if (error) throw new Error(error.message);
+    if (error) {
+      console.error("[admin.removeStudentFromClasses.labels]", error);
+      throw new Error("تعذر تحميل بيانات الصفوف.");
+    }
     const labelById = new Map(
       ((classRows ?? []) as Array<{ id: string; grade_label: string | null }>).map((c) => [
         String(c.id),
@@ -687,7 +1110,10 @@ async function transferStudent(
       .delete()
       .eq("student_id", studentId)
       .in("class_id", classIdsToRemove);
-    if (error) throw new Error(error.message);
+    if (error) {
+      console.error("[admin.removeStudentFromClasses.deleteLinks]", error);
+      throw new Error("تعذر إزالة الطالب من الصفوف.");
+    }
   }
 
   let purgedConversations = 0;
@@ -763,6 +1189,7 @@ export async function previewTransferGradesAction(_: ActionState, formData: Form
     .from("classes")
     .select("id, name, grade_label")
     .eq("id", targetClassId.data)
+    .is("deleted_at", null)
     .single();
   if (targetError || !targetClass) return { ok: false, message: "الصف الجديد غير موجود." };
 
@@ -828,6 +1255,7 @@ export async function transferStudentsAction(_: ActionState, formData: FormData)
     .from("classes")
     .select("id, name, grade_label")
     .eq("id", targetClassId.data)
+    .is("deleted_at", null)
     .single();
   if (targetError || !targetClass) return { ok: false, message: "الصف الجديد غير موجود." };
 
@@ -951,6 +1379,13 @@ export async function transferStudentsAction(_: ActionState, formData: FormData)
       : "";
   const skipNote = skipped > 0 ? ` تم تجاوز ${skipped}.` : "";
   const failNote = failed > 0 ? ` فشل ${failed}${firstError ? ` (${firstError})` : ""}.` : "";
+  await logActivity(profile, {
+    action: "students.transfer",
+    entityType: "transfer",
+    entityLabel: target.name,
+    description: `تم نقل ${moved} طالب إلى ${target.name}`,
+    metadata: { moved, targetClassId, gradesCopied, gradesKept, resetStudents }
+  });
   return {
     ok: true,
     message: `تم نقل ${moved} طالب إلى «${target.name}».${gradeNote}${keptNote}${resetNote}${skipNote}${failNote}`,
@@ -1136,6 +1571,13 @@ export async function importTransfersAction(_: ActionState, formData: FormData):
     resetStudents > 0
       ? ` مسح سجل ${purgedConversations} محادثة لـ ${resetStudents} طالب بين سنتين مختلفتين.`
       : "";
+  await logActivity(profile, {
+    action: "students.transfer_import",
+    entityType: "transfer",
+    entityLabel: `${transferred} طالب`,
+    description: `تم استيراد نقل ${transferred} طالب`,
+    metadata: { transferred, rejected, gradesCopied, gradesKept, resetStudents }
+  });
   return {
     ok: transferred > 0,
     message: (rejected > 0 ? `${summary} مرفوض: ${rejected}.` : summary) + gradeNote + keptNote + resetNote,
@@ -1163,14 +1605,23 @@ export async function updateClassAction(_: ActionState, formData: FormData): Pro
   if (!parsed.success) return { ok: false, message: "تحقق من بيانات الصف (الاسم والسنة/المرحلة مطلوبان)." };
 
   const supabase = await createSupabaseServerClient();
+  const { data: existing } = await supabase.from("classes").select("id, deleted_at").eq("id", classId.data).maybeSingle();
+  if (!existing || existing.deleted_at) return { ok: false, message: "الصف غير موجود." };
   const { error } = await supabase
     .from("classes")
     .update({ name: parsed.data.name, grade_label: parsed.data.gradeLabel })
     .eq("id", classId.data);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.updateClass", error, "تعذر تحديث بيانات الصف.") };
+  await logActivity(profile, {
+    action: "class.update",
+    entityType: "class",
+    entityId: classId.data,
+    entityLabel: parsed.data.name,
+    description: `تم تعديل بيانات الصف ${parsed.data.name}`,
+    metadata: { name: parsed.data.name, gradeLabel: parsed.data.gradeLabel }
+  });
   invalidateAdminCaches(profile.id);
-  revalidatePath("/admin");
   revalidatePath("/admin/classes");
   return { ok: true, message: `تم تحديث بيانات «${parsed.data.name}».` };
 }
@@ -1201,7 +1652,7 @@ function invalidateAssignmentCaches(teacherId: string | null, studentIds: string
  * not block it; the DB `on delete cascade` removes the conversation tree.
  */
 export async function deleteAssignmentByTitleAction(_: ActionState, formData: FormData): Promise<ActionState> {
-  await requireRole(["admin"]);
+  const profile = await requireRole(["admin"]);
 
   const assignmentId = String(formData.get("assignmentId") ?? "").trim();
   const confirmed = formData.get("confirm") === "true";
@@ -1268,9 +1719,17 @@ export async function deleteAssignmentByTitleAction(_: ActionState, formData: Fo
     }
 
     const { error } = await admin.from("assignments").delete().eq("id", assignmentId);
-    if (error) return { ok: false, message: `تعذر حذف الواجب: ${error.message}` };
+    if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.deleteAssignment", error, "تعذر حذف الواجب.") };
 
     invalidateAssignmentCaches(assignment.teacher_id as string | null, studentIds);
+    await logActivity(profile, {
+      action: "homework.admin_delete",
+      entityType: "assignment",
+      entityId: assignmentId,
+      entityLabel: String(assignment.title),
+      description: `حُذف الواجب «${assignment.title}» (${convIds.length} محادثة)`,
+      metadata: { title: assignment.title, conversationCount: convIds.length }
+    });
     return {
       ok: true,
       message: `حُذف الواجب «${assignment.title}» مع ${convIds.length} محادثة وكل الملفات المرتبطة به.`
@@ -1291,7 +1750,7 @@ export async function deleteAssignmentByTitleAction(_: ActionState, formData: Fo
     .order("created_at", { ascending: false })
     .limit(20);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("admin.searchAssignments", error, "تعذر البحث عن الواجبات.") };
 
   const matches = (data ?? []).map((m): AssignmentMatch => ({
     id: String(m.id),
@@ -1417,5 +1876,77 @@ export async function saveAdminGradeAction(_: ActionState, formData: FormData): 
   invalidateAdminCaches(profile.id);
   invalidateAssignmentCaches(target.teacherId, [target.studentId]);
   revalidatePath("/admin/grades");
+  await logActivity(profile, {
+    action: "grade.admin_save",
+    entityType: "grade",
+    entityId: target.conversationId,
+    entityLabel: target.conversationId,
+    description: clear ? "تم مسح درجة من لوحة الإدارة" : `تم حفظ درجة (${parsed.data.grade}) من لوحة الإدارة`,
+    metadata: { conversationId: target.conversationId, assignmentId: target.assignmentId, studentId: target.studentId, grade: clear ? null : parsed.data.grade }
+  });
   return { ok: true, message: "تم حفظ الدرجة." };
+}
+
+export async function undoActivityAction(_: ActionState, formData: FormData): Promise<ActionState> {
+  const profile = await requireRole(["admin"]);
+  const logId = uuidSchema.safeParse(formData.get("logId"));
+  if (!logId.success) return { ok: false, message: "طلب غير صالح." };
+
+  const admin = createSupabaseAdminClient();
+  const { data: log } = await admin.from("activity_logs").select("*").eq("id", logId.data).maybeSingle();
+  if (!log) return { ok: false, message: "السجل غير موجود." };
+  if (!log.undoable) return { ok: false, message: "لا يمكن التراجع عن هذه العملية." };
+  if (log.undone_at) return { ok: false, message: "تم التراجع عن هذه العملية بالفعل." };
+  if (isUndoExpired(log.created_at)) return { ok: false, message: "انتهت مهلة التراجع (7 أيام)." };
+
+  const metadata = getUndoMetadata(log);
+  try {
+    if (log.action === "account.create") {
+      const targetId = String(log.entity_id ?? "");
+      const { data: target } = await admin.from("profiles").select("id, role, full_name, code, deleted_at").eq("id", targetId).maybeSingle();
+      if (!target) return { ok: false, message: "الحساب غير موجود." };
+      if (!target.deleted_at) await softDeleteAccount(admin, { id: target.id, role: target.role }, profile.id);
+      invalidateAdminCaches(profile.id, [targetId]);
+    } else if (log.action === "account.delete") {
+      const targetId = String(log.entity_id ?? "");
+      const { data: target } = await admin.from("profiles").select("id, deleted_at").eq("id", targetId).maybeSingle();
+      if (!target) return { ok: false, message: "الحساب غير موجود." };
+      if (target.deleted_at) await restoreAccount(admin, targetId, metadata);
+      invalidateAdminCaches(profile.id, [targetId]);
+    } else if (log.action === "class.create") {
+      const classId = String(log.entity_id ?? "");
+      const { data: cls } = await admin.from("classes").select("id, deleted_at").eq("id", classId).maybeSingle();
+      if (!cls) return { ok: false, message: "الصف غير موجود." };
+      if (!cls.deleted_at) await softDeleteClass(admin, classId, profile.id);
+      invalidateAdminCaches(profile.id);
+    } else if (log.action === "class.delete") {
+      const classId = String(log.entity_id ?? "");
+      const { data: cls } = await admin.from("classes").select("id, deleted_at").eq("id", classId).maybeSingle();
+      if (!cls) return { ok: false, message: "الصف غير موجود." };
+      if (cls.deleted_at) await restoreClass(admin, classId, metadata);
+      invalidateAdminCaches(profile.id);
+    } else {
+      return { ok: false, message: "لا يمكن التراجع عن هذه العملية." };
+    }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "تعذر التراجع عن العملية." };
+  }
+
+  await admin.from("activity_logs").update({ undone_at: new Date().toISOString(), undone_by: profile.id }).eq("id", logId.data);
+  await logActivity(profile, {
+    action: "activity.undo",
+    entityType: "activity_log",
+    entityId: logId.data,
+    entityLabel: String(log.entity_label ?? ""),
+    description: `تم التراجع عن: ${String(log.description ?? log.action ?? "")}`,
+    metadata: { targetAction: log.action, targetEntityId: log.entity_id }
+  });
+
+  revalidatePath("/admin");
+  revalidatePath("/admin/accounts");
+  revalidatePath("/admin/classes");
+  revalidatePath("/admin/activity");
+  revalidatePath("/teacher");
+  revalidatePath("/student", "layout");
+  return { ok: true, message: "تم التراجع عن العملية بنجاح." };
 }

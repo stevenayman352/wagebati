@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cacheLife, cacheTag } from "next/cache";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { StudentSearch } from "@/components/student-search";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,12 +30,12 @@ type AssignmentItem = {
   max_grade: number;
 };
 
-async function loadTeacherClass(profileId: string, classId: string) {
-  "use cache: private";
+async function loadTeacherClass(profileId: string, classId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`teacher-classes:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [{ data: klass }, teachersData, studentsData, assignmentsData] = await Promise.all([
     supabase
@@ -53,10 +53,10 @@ async function loadTeacherClass(profileId: string, classId: string) {
       .eq("class_id", classId),
     supabase
       .from("assignments")
-      .select("id, title, status, due_at, max_grade")
+      .select("id, title, status, due_at, max_grade, created_at")
       .eq("class_id", classId)
       .eq("status", "published")
-      .order("created_at", { ascending: false })
+      .order("created_at", { ascending: true })
   ]);
   if (!klass) return null;
 
@@ -74,10 +74,10 @@ async function loadTeacherClass(profileId: string, classId: string) {
 }
 
 export default async function TeacherClassPage({ params }: { params: Promise<{ id: string }> }) {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { id } = await params;
 
-  const data = await loadTeacherClass(profile.id, id);
+  const data = await loadTeacherClass(profile.id, id, accessToken);
   if (!data) notFound();
 
   const klassFull = data.klass;
@@ -177,7 +177,7 @@ export default async function TeacherClassPage({ params }: { params: Promise<{ i
           </section>
         </div>
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

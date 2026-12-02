@@ -39,7 +39,7 @@ export function AttachmentUploader({ assignmentId }: { assignmentId: string }) {
 
     setProgress({ pct: 0, handle: null });
     const onC: (p: CompressProgress) => void = (p) => setProgress((p2) => (p2 ? { ...p2, pct: p.pct } : p2));
-    const outFile = await compressImageFile(file, onC);
+    const { file: outFile } = await compressImageFile(file, onC);
     setProgress(null);
 
     const ext = outFile.name.split(".").pop()?.toLowerCase() ?? "jpg";

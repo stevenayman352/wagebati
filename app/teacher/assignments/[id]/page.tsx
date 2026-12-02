@@ -1,23 +1,24 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { cacheLife, cacheTag } from "next/cache";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { BackButton } from "@/components/back-button";
-import { FileText, GraduationCap, ChevronUp } from "lucide-react";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { FileText, GraduationCap, ChevronUp, Link2, Pencil } from "lucide-react";
 import {
   homeworkStudentStatuses,
   studentHasActivity
 } from "@/lib/homework-students";
+import { extractLinks, externalHref } from "@/lib/linkify";
+
 import { type TeacherStatusKey } from "@/lib/assignment-status";
-import { fetchAll } from "@/lib/supabase/fetch-all";
 import { StatusPill, statusVisual } from "@/components/status-chip";
 import { ConfirmCloseAssignment } from "@/components/confirm-close-assignment";
 import { ReopenAssignmentDialog } from "@/components/reopen-assignment-dialog";
+import { loadTeacherAssignmentRoster } from "@/lib/teacher-assignment-roster";
 
 const GROUPS: { label: string; dot: string; keys: TeacherStatusKey[] }[] = [
   {
@@ -37,89 +38,8 @@ const GROUPS: { label: string; dot: string; keys: TeacherStatusKey[] }[] = [
   }
 ];
 
-type ConversationRow = {
-  id: string;
-  student_id: string;
-  status: string;
-  closed_by: string | null;
-  last_message_at: string | null;
-  student?: { full_name: string; code: number } | null;
-  grades?: { grade: number } | null;
-  submissions?: { count: number }[] | null;
-};
-
-type AssignmentData = {
-  id: string;
-  title: string;
-  max_grade: number;
-  due_at: string | null;
-  status: string;
-  classes?: { name: string; id: string } | null;
-};
-
-async function loadTeacherAssignment(profileId: string, assignmentId: string) {
-  "use cache: private";
-  cacheTag(`assignments:${profileId}`);
-  cacheLife({ stale: 60 });
-
-  const supabase = await createSupabaseServerClient();
-
-  const { data: assignmentData } = await supabase
-    .from("assignments")
-    .select("id, title, max_grade, due_at, status, classes!inner(name, id)")
-    .eq("id", assignmentId)
-    .single();
-  if (!assignmentData) return null;
-  const assignment = assignmentData as unknown as AssignmentData;
-
-  const classId = assignment.classes?.id;
-
-  // Enrollment drives the student list; conversations (paged past the
-  // PostgREST max-rows cap) only carry the status of students who opened the
-  // homework. Both runs start once the class id is known.
-  const [convRows, enrollRes] = await Promise.all([
-    fetchAll<ConversationRow>((range) =>
-      supabase
-        .from("conversations")
-        .select(
-          "id, student_id, status, closed_by, last_message_at, student:profiles!conversations_student_id_fkey(full_name, code), grades(grade), submissions(count)"
-        )
-        .eq("assignment_id", assignmentId)
-        .order("updated_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range(range.from, range.to)
-    ),
-    classId
-      ? supabase
-          .from("class_students")
-          .select("student_id, student:profiles!class_students_student_id_fkey(full_name, code)")
-          .eq("class_id", classId)
-      : Promise.resolve({ data: [] })
-  ]);
-
-  const conversationIds = convRows.map((r) => r.id);
-
-  const [chatActive, subsRes] = await Promise.all([
-    fetchStudentChatActivity(supabase, conversationIds),
-    conversationIds.length
-      ? supabase.from("submissions").select("conversation_id").in("conversation_id", conversationIds)
-      : Promise.resolve({ data: [] })
-  ]);
-
-  return {
-    assignment,
-    rows: convRows,
-    enrollments: (enrollRes.data ?? []) as unknown as {
-      student_id: string;
-      student: { full_name: string; code: number } | null;
-    }[],
-    submittedConversationIds: (subsRes.data ?? []).map((s) => s.conversation_id as string),
-    chatActivityIds: [...chatActive]
-  };
-}
-
 export default async function TeacherAssignmentPage({ params }: { params: Promise<{ id: string }> }) {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { id } = await params;
 
   const isAdmin = profile.role === "admin";
@@ -134,7 +54,7 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
   const taughtClassIdsPromise = isAdmin
     ? null
     : (async () => {
-        const supabase = await createSupabaseServerClient();
+        const supabase = createSupabaseTokenClient(accessToken);
         const { data } = await supabase
           .from("class_teachers")
           .select("class_id")
@@ -142,7 +62,7 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
         return (data ?? []).map((row) => row.class_id as string);
       })();
 
-  const loaded = await loadTeacherAssignment(profile.id, id);
+  const loaded = await loadTeacherAssignmentRoster(profile.id, id, accessToken);
   if (!loaded) {
     // Consume the in-flight authorization read so a rejection can't surface as
     // an unhandled error on the not-found path.
@@ -231,26 +151,36 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
       <PageShell>
         <div className="mb-5 flex items-center justify-between gap-3">
           <BackButton fallbackHref="/teacher/assignments" />
-          {assignment.status === "published" ? (
-            activeCount > 0 ? (
-              <ConfirmCloseAssignment assignmentId={assignment.id} />
-            ) : (
-              <ReopenAssignmentDialog
-                assignmentId={assignment.id}
-                disabled={
-                  conversationEntries.length > 0 &&
-                  conversationCompletedCount === conversationEntries.length
-                }
-              />
-            )
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {assignment.status === "published" ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/teacher/assignments/${assignment.id}/edit`}>
+                  <Pencil className="size-4" />
+                  تعديل الواجب
+                </Link>
+              </Button>
+            ) : null}
+            {assignment.status === "published" ? (
+              activeCount > 0 ? (
+                <ConfirmCloseAssignment assignmentId={assignment.id} />
+              ) : (
+                <ReopenAssignmentDialog
+                  assignmentId={assignment.id}
+                  disabled={
+                    conversationEntries.length > 0 &&
+                    conversationCompletedCount === conversationEntries.length
+                  }
+                />
+              )
+            ) : null}
+          </div>
         </div>
 
         <header className="mb-6 flex items-center gap-3">
           <span className="flex size-12 items-center justify-center rounded-2xl bg-primary/12">
             <FileText className="size-6 text-primary" />
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h1 className="truncate text-[var(--text-h1)] font-extrabold">{assignment.title}</h1>
             <p dir="rtl" className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
               {assignment.classes?.name ? (
@@ -265,6 +195,22 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
                 {maxGrade} درجة
               </span>
             </p>
+            {extractLinks(assignment.instructions).length ? (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {extractLinks(assignment.instructions).map((href) => (
+                  <a
+                    key={href}
+                    href={externalHref(href)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-600 underline underline-offset-2"
+                  >
+                    <Link2 className="size-3.5 shrink-0" />
+                    <span dir="ltr" className="max-w-[18rem] truncate">{href}</span>
+                  </a>
+                ))}
+              </div>
+            ) : null}
           </div>
         </header>
 
@@ -325,7 +271,7 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
           </p>
         ) : null}
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

@@ -1,6 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextRequest } from "next/server";
-import webpush from "web-push";
 import { rateLimit } from "@/lib/rate-limit";
 
 const service = () =>
@@ -55,6 +54,9 @@ export async function POST(req: NextRequest) {
   }
   if (validSubs.length === 0) return Response.json({ ok: true, count: 0, stale: true });
 
+  // Imported lazily so requests with no live subscriptions (the common case)
+  // do not pay to initialise the web-push module.
+  const { default: webpush } = await import("web-push");
   webpush.setVapidDetails("mailto:admin@wajebaty.local", cfg.vapid_public_key, cfg.vapid_private_key);
   const payload = JSON.stringify({
     title: typeof parsed.title === "string" ? parsed.title : "واجباتي",

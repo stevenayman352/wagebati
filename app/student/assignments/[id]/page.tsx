@@ -11,7 +11,9 @@ import { formatDueDate } from "@/components/due-date-card";
 import { computeAssignmentStatus, type StudentStatusKey } from "@/lib/assignment-status";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import { StatusPill } from "@/components/status-chip";
-import { Paperclip, ChevronDown, CalendarDays } from "lucide-react";
+import { Paperclip, ChevronDown, CalendarDays, Link2 } from "lucide-react";
+import { extractLinks, externalHref } from "@/lib/linkify";
+import { LinkifiedText } from "@/components/linkified-text";
 
 type SubmissionImage = {
   id: string;
@@ -53,7 +55,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
       .order("attempt_number", { ascending: false }),
     supabase
       .from("messages")
-      .select("id, sender_id, sender_role, kind, body, storage_path, file_name, mime_type, file_size, duration_seconds, deleted_from_storage_at, reply_to_message_id, created_at")
+      .select("id, sender_id, sender_role, kind, body, storage_path, file_name, mime_type, file_size, original_file_size, compression_status, duration_seconds, deleted_from_storage_at, reply_to_message_id, created_at")
       .eq("conversation_id", id)
       .order("created_at")
       .limit(1000),
@@ -102,6 +104,13 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
     ...(s.submission_images ?? []).map((img) => ({ key: `img-${img.id}`, path: img.storage_path }))
   ]);
 
+  // The thread hides media whose object has already been purged, so signing
+  // those paths is pure waste. Only live message media needs a URL.
+  const messageMedia = threadMessages.filter(
+    (m): m is typeof m & { storage_path: string } =>
+      Boolean(m.storage_path) && !m.deleted_from_storage_at && !m.deleted_at
+  );
+
   const [attachmentUrls, submissionUrlResults, messageUrlResults] = await Promise.all([
     attachments.length
       ? supabase.storage.from("assignment-attachments").createSignedUrls(attachments.map((a) => a.storage_path), 600)
@@ -109,13 +118,10 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
     mediaTargets.length
       ? supabase.storage.from("submissions").createSignedUrls(mediaTargets.map((t) => t.path), 600)
       : Promise.resolve({ data: [] }),
-    threadMessages.some((m) => m.storage_path)
+    messageMedia.length
       ? supabase.storage
           .from("message-media")
-          .createSignedUrls(
-            threadMessages.filter((m): m is typeof m & { storage_path: string } => Boolean(m.storage_path)).map((m) => m.storage_path),
-            600
-          )
+          .createSignedUrls(messageMedia.map((m) => m.storage_path), 600)
       : Promise.resolve({ data: [] })
   ]);
 
@@ -135,14 +141,14 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
   for (const e of (membershipsRes.data ?? []) as { class_id: string; created_at: string }[]) {
     joinedByClass[e.class_id] = e.created_at;
   }
+  const hasStudentMessage = threadMessages.some((m) => m.sender_role === "student");
   const visible = isAssignmentVisibleToStudent({
     assignmentStatus: conv.assignment?.status ?? "",
     dueAt: conv.assignment?.due_at ?? null,
     publishedAt: conv.assignment?.published_at ?? null,
     createdAt: conv.assignment?.created_at ?? "",
     joinedAt: joinedByClass[conv.assignment?.class_id ?? ""] ?? null,
-    hasActivity:
-      grade !== null || submissions.length > 0 || threadMessages.some((m) => m.sender_role === "student")
+    hasActivity: grade !== null || submissions.length > 0 || hasStudentMessage
   });
   if (!visible) notFound();
 
@@ -156,7 +162,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
     closedBy: conv.closed_by,
     hasGrade: grade !== null,
     hasSubmission: submissions.length > 0,
-    hasStudentMessage: threadMessages.some((m) => m.sender_role === "student"),
+    hasStudentMessage,
     dueAt: conv.assignment?.due_at ?? null,
     nowMs
   }) as StudentStatusKey;
@@ -166,6 +172,8 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
   for (const m of threadMessages) {
     if (m.storage_path) messageSigned[m.id] = messageUrlByPath.get(m.storage_path) ?? null;
   }
+  const resourceLinks = extractLinks(conv.assignment?.instructions);
+  const returnTo = `/student/assignments/${id}`;
 
   return (
     <>
@@ -197,26 +205,56 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
                   التعليمات
                   <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
                 </summary>
-                <div className="absolute right-4 left-4 z-20 mt-2 rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-xl md:right-6 md:left-6">
-                  <p className="whitespace-pre-wrap text-[0.95rem] leading-relaxed text-foreground/90">{conv.assignment.instructions}</p>
+                <div className="fixed inset-x-3 top-1/2 z-50 max-h-[80dvh] -translate-y-1/2 overflow-y-auto rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-xl sm:inset-x-auto sm:left-1/2 sm:w-[min(48rem,calc(100vw-3rem))] sm:-translate-x-1/2">
+                  <p className="whitespace-pre-wrap text-[0.95rem] leading-relaxed text-foreground/90">
+                    <LinkifiedText text={conv.assignment.instructions ?? ""} returnTo={returnTo} />
+                  </p>
+                  {resourceLinks.length ? (
+                    <div className="mt-4">
+                      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">الروابط ({resourceLinks.length})</p>
+                      <div className="grid gap-2">
+                        {resourceLinks.map((href) => (
+                          <a
+                            key={href}
+                            href={externalHref(href)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-2 rounded-lg border border-sky-200/70 bg-sky-50 px-3 py-2 text-sm font-medium text-sky-600 underline underline-offset-2"
+                          >
+                            <Link2 className="size-4 shrink-0" />
+                            <span dir="ltr" className="min-w-0 truncate">{href}</span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                   {attachments.length ? (
                     <div className="mt-4">
-                      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">مرفقات ({attachments.length})</p>
+                      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">المرفقات ({attachments.length})</p>
                       <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
                         {attachments.map((a, i) =>
                           attachmentUrlList[i] ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
+                            <a
                               key={a.id}
-                              src={attachmentUrlList[i] ?? ""}
-                              alt={a.file_name}
-                              className="aspect-square w-full cursor-pointer rounded-lg border border-border/70 object-cover transition-transform hover:scale-[1.03]"
-                            />
+                              href={attachmentUrlList[i] ?? "#"}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={attachmentUrlList[i] ?? ""}
+                                alt={a.file_name}
+                                className="aspect-square w-full rounded-lg border border-border/70 object-cover transition-transform hover:scale-[1.03]"
+                              />
+                            </a>
                           ) : (
                             <a
                               key={a.id}
                               href={attachmentUrlList[i] ?? "#"}
-                              className="flex aspect-square w-full items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex aspect-square w-full items-center justify-center rounded-lg border border-dashed border-border p-1 text-center text-xs text-muted-foreground break-words"
                             >
                               {a.file_name}
                             </a>

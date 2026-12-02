@@ -61,7 +61,15 @@ function makeDefaultUploader(bucket: string, threadId: string): ComposerUploader
   };
 }
 
-type StagedMedia = { kind: "video" | "image"; storagePath: string; fileName: string; mimeType: string; fileSize: number };
+type StagedMedia = {
+  kind: "video" | "image";
+  storagePath: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  originalFileSize: number;
+  compressionStatus: "compressed" | "skipped" | "failed" | "not_applicable";
+};
 type PendingUpload = {
   kind: "video" | "image" | "voice";
   name: string;
@@ -168,19 +176,26 @@ export function MessageComposer({
     setLocalError(null);
 
     let outFile = file;
+    let originalFileSize = file.size;
+    let compressionStatus: StagedMedia["compressionStatus"] = "not_applicable";
     if (kind === "image" || kind === "video") {
       const onC: (p: CompressProgress) => void = (p) =>
         setPending((prev) => (prev && prev.stage === "compress" ? { ...prev, pct: p.pct } : prev));
       if (kind === "image") {
         setPending({ kind, name: file.name, stage: "compress", pct: 0, handle: null });
-        outFile = await compressImageFile(file, onC);
+        const res = await compressImageFile(file, onC);
+        outFile = res.file;
+        originalFileSize = res.originalSize;
+        compressionStatus = res.status;
       } else if (needsVideoProcessing(file)) {
         setPending({ kind, name: file.name, stage: "compress", pct: 0, handle: null });
         const res = await compressVideoFile(file, onC);
         outFile = res.file;
+        originalFileSize = res.originalSize;
+        compressionStatus = res.status;
         if (outFile.size > PLATFORM_MAX_BYTES) {
           setPending(null);
-          setLocalError("تعذر ضغط الفيديو إلى الحجم المسموح. جرّب تسجيله مرة أخرى بجودة أقل.");
+          setLocalError("حجم الفيديو أكبر من الحد المسموح (2GB). جرّب فيديو أقصر أو بجودة أقل.");
           return;
         }
       } else {
@@ -188,6 +203,8 @@ export function MessageComposer({
           type: videoUploadMime(file),
           lastModified: Date.now()
         });
+        originalFileSize = file.size;
+        compressionStatus = "skipped";
       }
       if (outFile === file) {
         setPending(null);
@@ -218,6 +235,8 @@ export function MessageComposer({
       fd.set("fileName", outFile.name);
       fd.set("mimeType", outFile.type);
       fd.set("fileSize", String(outFile.size));
+      fd.set("originalFileSize", String(outFile.size));
+      fd.set("compressionStatus", "not_applicable");
       fd.set("durationSeconds", String(duration ?? 1));
       if (replyTo) fd.set("replyToMessageId", replyTo.id);
       onOptimistic?.({
@@ -235,7 +254,15 @@ export function MessageComposer({
       return;
     }
 
-    setStaged({ kind, storagePath: path, fileName: outFile.name, mimeType: outFile.type, fileSize: outFile.size });
+    setStaged({
+      kind,
+      storagePath: path,
+      fileName: outFile.name,
+      mimeType: outFile.type,
+      fileSize: outFile.size,
+      originalFileSize,
+      compressionStatus
+    });
     setMenuOpen(false);
   }
 
@@ -278,6 +305,8 @@ export function MessageComposer({
       fd.set("fileName", staged.fileName);
       fd.set("mimeType", staged.mimeType);
       fd.set("fileSize", String(staged.fileSize));
+      fd.set("originalFileSize", String(staged.originalFileSize));
+      fd.set("compressionStatus", staged.compressionStatus);
       if (replyTo) fd.set("replyToMessageId", replyTo.id);
       const result = staged.kind === "video" ? await actions.video(init, fd) : await actions.image(init, fd);
       setSendingMedia(false);

@@ -92,25 +92,53 @@ export async function GET(request: NextRequest) {
     classNameOf(supabase, target === "class" ? id : undefined, target === "student" ? id : undefined),
     target === "class" ? classRows(admin, id) : studentRows(admin, id)
   ]);
-  if (rawRows.error) return new Response(rawRows.error, { status: 403 });
+  if (rawRows.error) {
+    console.error("[api:export] rows", rawRows.error);
+    return new Response("تعذر تحميل البيانات.", { status: 500 });
+  }
 
   // Transferred students keep their old conversations as history, so the old
   // class query still returns them. The class sheet must only list students
   // currently enrolled in that class; the student report stays unfiltered.
   let currentStudentIds: Set<string> | null = null;
+  let classMembers: Array<{ student_id: string; student: { full_name?: string | null; code?: string | number | null } | { full_name?: string | null; code?: string | number | null }[] | null }> = [];
   if (target === "class") {
     const { data: members, error: membersError } = await admin
       .from("class_students")
-      .select("student_id")
+      .select("student_id, student:profiles!class_students_student_id_fkey(full_name, code)")
       .eq("class_id", id);
     if (membersError) return new Response(membersError.message, { status: 500 });
-    currentStudentIds = new Set((members ?? []).map((row) => String(row.student_id)));
+    classMembers = (members ?? []) as typeof classMembers;
+    currentStudentIds = new Set(classMembers.map((row) => String(row.student_id)));
   }
 
   const exportRows = currentStudentIds
     ? filterRowsToStudents(rawRows.data, currentStudentIds)
     : rawRows.data;
   const rows = { data: exportRows.map((row) => toRow(row as unknown as ExportItem, className)) };
+
+  if (target === "class") {
+    const seen = new Set(rows.data.map((r) => r.studentCode || r.studentName));
+    for (const member of classMembers) {
+      const student = Array.isArray(member.student) ? member.student[0] : member.student;
+      const studentName = String(student?.full_name ?? "");
+      const studentCode = String(student?.code ?? "");
+      const key = studentCode || studentName;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      rows.data.push({
+        studentName,
+        studentCode,
+        className,
+        assignment: "",
+        maxGrade: "",
+        status: "",
+        grade: "",
+        comment: "",
+        dates: ""
+      });
+    }
+  }
 
   const fileBase =
     target === "class"
@@ -182,7 +210,10 @@ async function classRows(supabase: DB, classId: string) {
     .eq("assignment.class_id", classId)
     .order("updated_at", { ascending: false });
 
-  if (error) return { error: error.message, data: [] as ExportItem[] };
+  if (error) {
+    console.error("[api:export:classRows]", error.message);
+    return { error: "تعذر تحميل بيانات الصف.", data: [] as ExportItem[] };
+  }
   return { data: (data ?? []) as unknown as ExportItem[] };
 }
 
@@ -199,7 +230,10 @@ async function studentRows(supabase: DB, studentId: string) {
     .eq("student_id", studentId)
     .order("updated_at", { ascending: false });
 
-  if (error) return { error: error.message, data: [] as ExportItem[] };
+  if (error) {
+    console.error("[api:export:studentRows]", error.message);
+    return { error: "تعذر تحميل بيانات الطالب.", data: [] as ExportItem[] };
+  }
   return { data: (data ?? []) as unknown as ExportItem[] };
 }
 

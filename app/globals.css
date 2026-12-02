@@ -150,10 +150,13 @@
 
 html {
   scroll-behavior: smooth;
+  overflow-x: hidden;
 }
 
 body {
   min-height: 100dvh;
+  overflow-x: hidden;
+  max-width: 100%;
 }
 
 /* Micro-animations */

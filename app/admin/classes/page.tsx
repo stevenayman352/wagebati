@@ -1,20 +1,20 @@
 import { AdminLayout } from "@/components/admin-layout";
 import { AdminSection } from "@/components/admin-section";
 import { ClassForm } from "@/components/class-form";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { cacheLife, cacheTag } from "next/cache";
 import { GraduationCap } from "lucide-react";
 import { ClassRow } from "@/components/admin/ClassRow";
 
 type ClassRowData = { id: string; name: string; grade_label: string | null };
 
-async function loadAdminClasses(profileId: string) {
-  "use cache: private";
+async function loadAdminClasses(profileId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`classes:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [classesRes, studentsRes, teachersRes] = await Promise.all([
     supabase.from("classes").select("id, name, grade_label").order("created_at", { ascending: false }),
@@ -45,9 +45,9 @@ async function loadAdminClasses(profileId: string) {
 }
 
 export default async function AdminClassesPage() {
-  const profile = await requireRole(["admin"]);
+  const { profile, accessToken } = await requireSession(["admin"]);
 
-  const data = await loadAdminClasses(profile.id);
+  const data = await loadAdminClasses(profile.id, accessToken);
   const classes = data.classes;
   const counts = new Map<string, { students: number; teachers: number }>();
   classes.forEach((c) => {

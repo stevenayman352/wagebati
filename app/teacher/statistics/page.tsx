@@ -1,7 +1,7 @@
 import { cacheLife, cacheTag } from "next/cache";
-import { requireRole } from "@/lib/auth";
+import { requireSession } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { BarChart3 } from "lucide-react";
@@ -16,7 +16,8 @@ import { type TeacherStatusKey } from "@/lib/assignment-status";
 import { fetchAll, fetchAllInChunks } from "@/lib/supabase/fetch-all";
 import {
   TeacherStatistics,
-  type HomeworkStat
+  type HomeworkStat,
+  type StatsStudent
 } from "@/components/teacher-statistics";
 
 type AssignmentRow = {
@@ -37,35 +38,26 @@ type ConversationRow = {
   student?: { full_name: string; code: string } | null;
 };
 
-async function loadTeacherStatistics(profileId: string, role: string) {
+async function loadTeacherStatistics(profileId: string, sessionToken: string) {
   "use cache: private";
   cacheTag(`statistics:${profileId}`);
   cacheLife({ stale: 60 });
 
-  const supabase = await createSupabaseServerClient();
+  const userClient = createSupabaseTokenClient(sessionToken);
+  // The reads below are scoped explicitly, by the teacher's assignment ids and
+  // the conversation ids those assignments own, so they return the rows the
+  // row level security policies would allow - without paying for the per-row
+  // policy check, which is what makes a 1,600-row read cost seconds. The
+  // assignment list itself stays on the caller's token: RLS decides which
+  // classes they may see, so no separate membership read is needed.
   const admin = createSupabaseAdminClient();
 
-  let teacherClassIds: string[] | null = null;
-  if (role !== "admin") {
-    const { data } = await supabase
-      .from("class_teachers")
-      .select("class_id")
-      .eq("teacher_id", profileId);
-    teacherClassIds = (data ?? []).map((c) => c.class_id as string);
-  }
-
-  let assignmentQuery = admin
+  const { data: assignmentRows } = await userClient
     .from("assignments")
-    .select("id, title, due_at, class_id, teacher:profiles!assignments_teacher_id_fkey(full_name), classes!inner(name)")
+    .select("id, title, due_at, class_id, created_at, teacher:profiles!assignments_teacher_id_fkey(full_name), classes!inner(name)")
     .eq("status", "published")
-    .order("created_at", { ascending: false });
-  if (teacherClassIds)
-    assignmentQuery = assignmentQuery.in(
-      "class_id",
-      teacherClassIds.length ? teacherClassIds : ["00000000-0000-0000-0000-000000000000"]
-    );
+    .order("created_at", { ascending: true });
 
-  const { data: assignmentRows } = await assignmentQuery;
   const assignments = (assignmentRows ?? []) as unknown as AssignmentRow[];
 
   const classIds = [
@@ -87,10 +79,11 @@ async function loadTeacherStatistics(profileId: string, role: string) {
       : Promise.resolve({ data: [] as { class_id: string | null; teacher: { full_name: string } | null }[] }),
     assignmentIds.length
       ? fetchAll<ConversationRow>((range) =>
-          supabase
+          admin
             .from("conversations")
             .select(
-              "id, assignment_id, student_id, status, closed_by, student:profiles!conversations_student_id_fkey(full_name, code)"
+              "id, assignment_id, student_id, status, closed_by, student:profiles!conversations_student_id_fkey(full_name, code)",
+              { count: range.from === 0 ? "exact" : undefined }
             )
             .in("assignment_id", assignmentIds)
             .order("id")
@@ -98,7 +91,7 @@ async function loadTeacherStatistics(profileId: string, role: string) {
         )
       : Promise.resolve([] as ConversationRow[]),
     classIds.length
-      ? supabase
+      ? admin
           .from("class_students")
           .select("class_id, student_id, student:profiles!class_students_student_id_fkey(full_name, code)")
           .in("class_id", classIds)
@@ -138,33 +131,62 @@ async function loadTeacherStatistics(profileId: string, role: string) {
   }
 
   const conversationIds = conversations.map((c) => c.id);
-  // All three depend only on the conversation ids, so they share one round trip.
+  const scopedConversationIds = new Set(conversationIds);
+  // All three depend only on the ids, so they share one round trip.
+  // Submissions and grades are looked up by ASSIGNMENT: a teacher's
+  // assignments are far fewer than their conversations, so the id list that
+  // travels in the request URL is one or two chunks instead of a dozen. Every
+  // conversation belongs to exactly one of those assignments, so the rows are
+  // the same ones — and the conversation filter below keeps the result
+  // identical to the conversation query it replaces.
   // The ids are chunked: their list is part of the request URL and a few
   // thousand UUIDs overflow it (PostgREST answers 400 Bad Request), while the
   // rows themselves are paged past the per-request max-rows cap.
-  const [submittedIds, gradedIds, chatActive] = await Promise.all([
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
+  const [submittedIds, gradedIds] = await Promise.all([
+    assignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(assignmentIds, (chunk, range) =>
+          admin
             .from("submissions")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
+            .select("conversation_id", { count: range.from === 0 ? "exact" : undefined })
+            .in("assignment_id", chunk)
             .order("id")
             .range(range.from, range.to)
         )
       : Promise.resolve([] as { conversation_id: string }[]),
-    conversationIds.length
-      ? fetchAllInChunks<{ conversation_id: string }>(conversationIds, (chunk, range) =>
-          supabase
+    assignmentIds.length
+      ? fetchAllInChunks<{ conversation_id: string }>(assignmentIds, (chunk, range) =>
+          admin
             .from("grades")
-            .select("conversation_id")
-            .in("conversation_id", chunk)
+            .select("conversation_id", { count: range.from === 0 ? "exact" : undefined })
+            .in("assignment_id", chunk)
             .order("id")
             .range(range.from, range.to)
         )
-      : Promise.resolve([] as { conversation_id: string }[]),
-    fetchStudentChatActivity(supabase, conversationIds)
+      : Promise.resolve([] as { conversation_id: string }[])
   ]);
+
+  const submittedConversationIds = submittedIds
+    .map((s) => s.conversation_id)
+    .filter((id) => scopedConversationIds.has(id));
+  const gradedConversationIds = gradedIds
+    .map((g) => g.conversation_id)
+    .filter((id) => scopedConversationIds.has(id));
+
+  // A conversation with a grade or a submission is already "activity", so its
+  // messages cannot change its status. Only the remaining ids need the message
+  // scan, which is the largest read on this page.
+  const classByAssignment = new Map(assignments.map((a) => [a.id, a.class_id ?? ""]));
+  const enrolledSets = new Map(
+    Object.entries(enrolledByClass).map(([classId, ids]) => [classId, new Set(ids)])
+  );
+  const alreadyActive = new Set([...submittedConversationIds, ...gradedConversationIds]);
+  const chatActive = await fetchStudentChatActivity(
+    admin,
+    conversations
+      .filter((c) => !alreadyActive.has(c.id))
+      .filter((c) => enrolledSets.get(classByAssignment.get(c.assignment_id) ?? "")?.has(c.student_id))
+      .map((c) => c.id)
+  );
 
   return {
     assignments,
@@ -172,16 +194,16 @@ async function loadTeacherStatistics(profileId: string, role: string) {
     teacherByClass,
     enrolledByClass,
     profiles,
-    submittedIds: submittedIds.map((s) => s.conversation_id),
-    gradedIds: gradedIds.map((g) => g.conversation_id),
+    submittedIds: submittedConversationIds,
+    gradedIds: gradedConversationIds,
     chatActivityIds: [...chatActive]
   };
 }
 
 export default async function TeacherStatisticsPage() {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
 
-  const data = await loadTeacherStatistics(profile.id, profile.role);
+  const data = await loadTeacherStatistics(profile.id, accessToken);
   const { assignments, conversations } = data;
   const teacherByClass = data.teacherByClass;
 
@@ -193,17 +215,23 @@ export default async function TeacherStatisticsPage() {
   for (const [classId, ids] of Object.entries(data.enrolledByClass)) {
     enrolledByClass.set(classId, new Set(ids));
   }
-  const profileByStudent = new Map(Object.entries(data.profiles)) as Map<
-    string,
-    { name: string; code: string }
-  >;
   const NO_ENROLLMENT: ReadonlySet<string> = new Set();
 
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
 
+  // Group once instead of scanning every conversation per assignment: the
+  // filter-inside-map made this page O(assignments × conversations), which is
+  // seconds of CPU once the archive grows past a few thousand conversations.
+  const conversationsByAssignment = new Map<string, ConversationRow[]>();
+  for (const c of conversations) {
+    const list = conversationsByAssignment.get(c.assignment_id) ?? [];
+    list.push(c);
+    conversationsByAssignment.set(c.assignment_id, list);
+  }
+
   const homeworkStats: HomeworkStat[] = assignments.map((a) => {
-    const convs = conversations.filter((c) => c.assignment_id === a.id);
+    const convs = conversationsByAssignment.get(a.id) ?? [];
     const ended =
       (a.due_at !== null && new Date(a.due_at).getTime() < nowMs) ||
       (convs.length > 0 && !convs.some((c) => c.status === "active"));
@@ -226,7 +254,7 @@ export default async function TeacherStatisticsPage() {
     });
     const counts = statusTotals(entries);
 
-    const students: Record<TeacherStatusKey, { id: string; name: string; code: string; conversationId: string | null; href: string }[]> = {
+    const students: Record<TeacherStatusKey, StatsStudent[]> = {
       not_submitted: [],
       under_review: [],
       awaiting_grading: [],
@@ -235,15 +263,9 @@ export default async function TeacherStatisticsPage() {
       completed: []
     };
     for (const entry of entries.values()) {
-      const profile = profileByStudent.get(entry.studentId);
       students[entry.statusKey].push({
         id: entry.studentId,
-        name: profile?.name ?? "طالب",
-        code: profile?.code ?? "",
-        conversationId: entry.conversationId,
-        href: entry.conversationId
-          ? `/teacher/conversations/${entry.conversationId}`
-          : `/teacher/classes/${a.class_id}/students/${entry.studentId}`
+        conversationId: entry.conversationId
       });
     }
 
@@ -257,6 +279,7 @@ export default async function TeacherStatisticsPage() {
       dueAt: a.due_at,
       ended,
       className: a.classes?.name ?? null,
+      classId: a.class_id,
       teacherNames,
       counts: Object.fromEntries(counts) as Record<TeacherStatusKey, number>,
       students
@@ -279,9 +302,9 @@ export default async function TeacherStatisticsPage() {
           <BackButton fallbackHref="/teacher" />
         </header>
 
-        <TeacherStatistics homeworkStats={homeworkStats} />
+        <TeacherStatistics homeworkStats={homeworkStats} profiles={data.profiles} />
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

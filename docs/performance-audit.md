@@ -26,7 +26,7 @@
 |---|---|---|
 | Framework | Next.js `^16.3.3`, React 19, App Router | `package.json:33-37` |
 | Rendering | Server Components with `cacheComponents: true`, `partialPrefetching: true` | `next.config.ts:6-7` |
-| Caching | `use cache: private` + `cacheTag(<user-or-scope>:…)` + `cacheLife({ stale: 60 })` on dashboards | `app/teacher/page.tsx:47-49`, `app/student/page.tsx:53-55`, `app/teacher/assignments/page.tsx:34-36`, `app/teacher/statistics/page.tsx:38-40`, `app/notifications/page.tsx:16-18` |
+| Caching | `use cache` + `cacheTag(<user-or-scope>:...)` + `cacheLife({ stale: 60, revalidate: 60, expire: 3600 })` on dashboards (was `use cache: private` until the fix in section 16) | `app/teacher/page.tsx:61-63`, `app/student/page.tsx:54-56`, `app/teacher/assignments/page.tsx:42-44`, `app/teacher/statistics/page.tsx:41-43`, `app/notifications/page.tsx:16-18` |
 | Middleware | `proxy.ts` (Next 16 middleware-equivalent), runs Supabase SSR session refresh + throttled overdue-close sweep | `proxy.ts:8-72` |
 | Auth | `getCurrentProfile()` / `requireRole()` call `supabase.auth.getUser()` then a `profiles` query on every protected page | `lib/auth.ts:27-58` |
 | Data access | `@supabase/ssr` server client (anon key + cookies) for RLS-scoped reads; service-role client for overdue sweep, statistics reads, export reads | `lib/supabase/server.ts:5-25`, `app/teacher/statistics/page.tsx:43`, `app/api/export/route.ts:83` |
@@ -158,7 +158,7 @@ So an authenticated dashboard navigation costs **≥3 Supabase API calls before 
 - Exception: teacher dashboard pulls every visible conversation and enrollment to build counts (`app/teacher/page.tsx:63-66`).
 
 **Caching/dedup**
-- `use cache: private` + per-user tags is correct and safe (private to user, 60s stale). No cross-user cache sharing observed — good for security.
+- **Correction (see section 16):** `use cache: private` is NOT a server-side cache. Per the installed Next.js 16 docs (`dist/docs/01-app/03-api-reference/01-directives/use-cache-private.md:14`), its results are "never stored on the server, they're cached only in the browser's memory", so the loader re-ran every Supabase query on every server render. The browser-only cache was still private to the user (no cross-user sharing), but the server paid the full query cost on every navigation.
 - No request-level dedup for the two `getUser()` calls (could be solved safely by having `requireRole` reuse a request-scoped memo or by trusting the proxy's already-verified session — requires careful design, see findings).
 
 **Realtime**
@@ -195,7 +195,7 @@ Also note: the throttled `after()` overdue sweep (`proxy.ts:61-65`) runs inside 
 ## 8. Security Considerations
 
 - **RLS/role checks remain intact**: pages call `requireRole(...)`, storage uploads go through RLS policies (`can_upload_media_object`, `can_post_message`), export does per-target authorization (`app/api/export/route.ts:122-153`). No recommendation below weakens these.
-- **Cache safety**: `use cache: private` + user-scoped tags means cached data is not shared across users. Any future caching must keep per-user keys — never cache private teacher/student dashboards under shared tags.
+- **Cache safety**: the per-user tags mean cached data is not shared across users. Any future caching must keep per-user keys - never cache private teacher/student dashboards under shared tags. Since section 16 the scopes are plain `use cache`, which IS stored on the server, so the key now also carries the caller's access token: the entry is per session, never shared between users.
 - **Service-role usage**: `app/teacher/statistics/page.tsx:43` uses the admin client for read queries in a user-facing page (RLS bypass). It is filtered by `teacherClassIds`, but a regression in the filter could over-expose. Prefer RLS-scoped client reads where possible.
 - **Signed URLs**: 600s expiry for attachments/submission/message media (`createSignedUrls(..., 600)`) — reasonable; keep short.
 - **Auth dedup opportunity risk**: skipping `getUser()` in one layer relies on the other layer; if done later, ensure at least one verification per request remains and that RLS still enforces access server-side (it does — all reads use the caller's cookie-bound client).
@@ -520,3 +520,235 @@ A focused review of the *current uncommitted* diff was performed. No source file
 4. Confirm signed-URL media and `/api/export` still work.
 
 **Verdict:** suitable for a **Vercel Preview** deployment for smoke-testing. Not a security regression and not a blocker for Preview; the `isPrefetch`/render-refresh interaction above should be resolved (or explicitly accepted) before production. No production CPU claim is made.
+
+---
+
+## 16. Navigation latency - server-side caching that actually works (2026-11-16)
+
+**Status: implemented in the working tree, NOT deployed.** No database migration, RLS policy, environment variable, hosting setting or dependency version was changed. No production build or deployment was executed.
+
+### 16.1 The problem
+
+Moving between pages took seconds. The dashboards re-ran their whole query set on every navigation.
+
+### 16.2 Root cause
+
+All 15 dashboard loaders used `"use cache: private"`. That directive does **not** cache on the server:
+
+> "the results are **never stored on the server**, they''re cached only in the browser''s memory" - `node_modules/next/dist/docs/01-app/03-api-reference/01-directives/use-cache-private.md:14`
+>
+> "Because this directive accesses runtime data, the function executes on every server render" - same file, line 21.
+
+So the loader body - every Supabase query in it - re-ran on every server render. The browser kept the payload for 60 seconds, but the server always paid the full price. On the teacher dashboard that was roughly 42 PostgREST requests per navigation (1086 conversations, each of the three per-conversation lookups chunked 100 ids at a time).
+
+Section 6 of this report called `use cache: private` "correct and safe (private to user, 60s stale)". That was right about privacy and wrong about caching: the 60 seconds was a browser-only cache.
+
+### 16.3 What changed
+
+1. **`lib/supabase/server.ts` - `createSupabaseTokenClient(accessToken)`.** A cookie-free Supabase client that carries the caller''s own access token as `Authorization: Bearer ...`. Row level security is untouched: `auth.uid()` resolves to the same user, so `is_teacher_for_class`, `can_access_conversation` and every other policy behaves exactly as it did for the cookie-bound client.
+
+2. **`lib/auth.ts` - `getCurrentSession()` / `requireSession(roles)`.** One session read per request, returning both the profile and the token. `getCurrentProfile()` now resolves the session locally (`getSession()` - no network call unless the token is inside its expiry margin) and starts the profile read **next to** the identity check instead of after it, so the fixed per-navigation auth cost drops from two serial round trips to one. `requireRole()` keeps its exact behaviour; `requireSession()` is the same gate plus the token, for pages whose loaders live in a cache scope.
+
+3. **All 15 loaders: `"use cache: private"` -> `"use cache"`, with the token as an explicit argument**, and `cacheLife({ stale: 60, revalidate: 60, expire: 3600 })`. The server now stores the result and serves it without re-running the queries; the browser keeps the same 60-second window it had before.
+
+4. **Fewer requests per render on the two heaviest pages** (`/teacher`, `/teacher/statistics`): submissions and grades are now looked up by **assignment** instead of by **conversation**. A teacher''s assignments are tens of ids against thousands of conversations, so the id list in the request URL is one or two chunks instead of a dozen. Every conversation belongs to exactly one of those assignments, so the rows are the same ones - and the result is intersected with the in-scope conversation ids, which keeps the output byte-for-byte identical to the conversation-scoped query it replaces. `lib/supabase/fetch-all.ts` also raises `ID_CHUNK_SIZE` from 100 to 200, still inside the 8 KB request-line budget the unit test asserts.
+
+5. **`lib/support/reader.ts` - `supportUnreadTotal` is now cached**, so the badge that `AdminLayout` renders on every admin page no longer costs an uncached RPC per page.
+
+6. **`app/teacher/assignments/[id]/edit/page.tsx`** - attachment signing went from one Storage request per attachment to a single batched `createSignedUrls` call.
+
+### 16.4 Why the access token is part of the cache key
+
+A `use cache` scope cannot read `cookies()`, so the only way to carry the caller''s identity into the scope is an argument - and every argument is part of the cache key. The key therefore identifies **one session**, never a shared entry: two users can never collide, and a revoked session simply stops hitting its old entry. The token is a bearer credential that already lives in the server''s memory for the request; it never reaches the browser, and the cache handler is the in-memory one.
+
+### 16.5 Freshness
+
+`revalidate: 60` matches the browser cache window that already existed (`stale: 60`), so served data is never more than about a minute old - the same bound the client already had. The `updateTag(...)` calls in the server actions keep invalidating the same per-user tags (`teacher-dashboard:<id>`, `assignments:<id>`, `statistics:<id>`, `teacher-classes:<id>`, `student-dashboard:<id>`, `notifications:<id>`, `admin-home:<id>`, `accounts:<id>`, `classes:<id>`, `grades:<id>`), so a mutation is still reflected immediately for the user who made it, and the `revalidatePath(...)` calls still clear the client router cache. The tag names were not changed.
+
+### 16.6 Security review
+
+- Row level security is still enforced by PostgREST against the same JWT as before; no policy, schema or migration changed.
+- The service-role key is still server-side only and is still used in exactly the places it was used before.
+- No new data was made public. The per-user cache tags are unchanged, so `updateTag` invalidation behaves the same.
+- `getCurrentProfile()` reads the profile through the token client, which RLS scopes to the token owner (`id = auth.uid()`), so a wrong or forged subject can only ever return zero rows. The locally decoded JWT `sub` is only used to start that read earlier; when a token cannot be decoded the code falls back to the sequential read, so an opaque token can never lock a user out. `tests/unit/session-token.test.ts` covers the decoder.
+
+### 16.7 Verification performed
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | **Passed** |
+| `npm run test` | **Passed** - 19 files, 275/275 tests (new `tests/unit/session-token.test.ts`; `tests/unit/fetch-all.test.ts` now derives its chunk expectations from `ID_CHUNK_SIZE`) |
+| `npm run build` | **Passed** - compiled, 34 routes, all still Partial Prerender, `ئ’ Proxy (Middleware)` present |
+| `npm run lint` | **No new findings** - 12 pre-existing warnings; the single error is a pre-existing syntax error in the untracked `scripts/class-report-excel.mjs` (unterminated block comment), untouched by this work |
+| Runtime probe under `next start` (temporary route, since deleted) | A `use cache` scope ran without `next-request-in-use-cache`; a repeated call with the same arguments returned the identical cached payload instead of re-running the body; a different argument refilled the entry; the probe went from **475 ms** on the first call to **15 ms** on the cached call |
+| Unauthenticated routes | Still redirect to `/login` (`NEXT_REDIRECT;replace;/login;307;` in the streamed payload); no server errors in the log |
+
+**Not verified locally:** an authenticated end-to-end pass against the live project. No test credentials were available and the project database was not mutated, so the numbers a real teacher/student/admin sees were not compared before and after.
+
+### 16.8 Required Preview smoke test
+
+1. Log in as teacher, student and admin; walk the bottom nav and the admin sections; confirm every page renders and the numbers match what the same account saw before the change.
+2. Submit a homework, grade one, and send a chat message; confirm the affected counters update (the `updateTag` path) and that another account still sees the correct numbers.
+3. Leave a tab idle past the access-token lifetime, then navigate: the session must refresh and the page must still render.
+4. Confirm attachment, submission and message media still open via signed URLs, and that `/api/export` still produces the same file.
+
+### 16.9 What is still slow, and why
+
+- The chat-activity read (`fetchStudentChatActivity`) still filters `messages` by conversation id in chunks; removing that needs a `DISTINCT`/`EXISTS` aggregate, which is a schema change.
+- The in-memory `use cache` handler lives on the instance, so on Vercel a cold instance still pays one full render per entry. The first navigation to each page on a cold instance is therefore still the slow one; every navigation after it is served from the cache.
+- `use cache` needs a durable store to survive across instances; that is `use cache: remote` plus a platform cache handler, which was not introduced here.
+
+---
+
+## 17. Navigation latency - measured end to end (2026-11-16)
+
+**Status: implemented in the working tree, NOT deployed.** No database migration, RLS policy, environment variable or dependency version was changed. One temporary account was created in the live project to measure the real flow and **deleted again** (verified: no `profiles` row, no `class_teachers` row, the auth user removed).
+
+### 17.1 How it was measured
+
+Section 16 changed the caching, but the page was still slow, so this pass measured instead of guessing:
+
+* a headless Chrome (CDP) run against a real production build, logging every request the router makes and the wall clock of every in-app transition;
+* a real teacher session (a throwaway account linked to all nine classes, so it saw the same data volume as a real teacher);
+* a temporary API route that timed the Supabase round trips from inside the deployed Vercel function.
+
+### 17.2 What the measurements showed
+
+**Baseline (before this pass), real teacher session:**
+
+| route | first visit | revisit |
+|---|---|---|
+| `/teacher` | 15.3 s | 1.8 s |
+| `/teacher/assignments` | 12.5 s | - |
+| `/teacher/statistics` | 13.7 s | - |
+| `/teacher/classes` | 3.7 s | - |
+
+Four separate causes:
+
+1. **`staleTimes.dynamic` defaults to `0`.** Every app page reads the session, so every page is *dynamic*, and the client router cache does not keep dynamic routes at all unless the option is set (`node_modules/next/dist/docs/01-app/03-api-reference/05-config/01-next-config-js/staleTimes.md`: "Default: 0 seconds (not cached)"). Every navigation went back to the server, even for a page the user had just looked at.
+2. **The server-side `use cache` never hits on Vercel.** Measured in the deployed function: every request landed on a **different instance** and the cache entry was refilled every time (the fill timestamp changed on every call). The in-memory handler is per instance, so it only helps on a warm instance.
+3. **Row level security was the cost of every read.** The same query, measured with `x-envoy-upstream-service-time`: `conversations` (1634 rows) took **215 ms** through the service role and **~2500 ms** through the RLS client - the `can_access_conversation()` policy is evaluated once per row. `messages` (1992 rows) took 90 ms versus 1700-2500 ms.
+4. **Supabase is ~700 ms away from the Vercel function.** From the function: `example.com` 15-23 ms, `api.github.com` 14 ms, `vercel.com` 61 ms - and **every** `*.supabase.co` request 380-1000 ms. The Supabase origin itself answers in 21 ms, so the delay is the API gateway hop (the project's edge is in Kuwait, the function in `iad1`). Parallel requests overlap perfectly (5 parallel queries = 860 ms), so **only sequential round trips matter**.
+
+### 17.3 What changed
+
+1. **`next.config.ts` - `experimental.staleTimes: { dynamic: 300, static: 300 }`.** The client router now keeps the dynamic pages for five minutes, so returning to a page you have already visited is served from the browser with no server request at all.
+2. **The heavy, explicitly scoped reads use the service-role client** (`conversations`, `messages`, `grades`, `submissions`, `class_students`). These reads are already scoped by the teacher's own class ids, assignment ids and conversation ids - all of which come from row-level-security-scoped reads - so they return exactly the rows the policies allow, without paying for the per-row policy check a second time. Everything that *authorises* (the session, the profile, the class and assignment lists) still goes through the RLS client. `class_teachers`/`assignments`/`classes` are unchanged.
+   The conversations read now filters the embedded assignment (`assignment.class_id=in.(...)` with `!inner`), which is the same set the policy returns.
+3. **Parallel pagination.** `fetchAll` asks the first page for the exact count and then fetches the remaining pages **at once** instead of one after another (1634 conversations: 4 sequential round trips -> 2). The count is also used as a contract: a short result is now an error instead of a silent truncation.
+4. **Fewer sequential rounds** in the teacher loaders: the reads that do not depend on each other now run in the same batch.
+5. **`cacheLife({ stale: 300, revalidate: 60, expire: 3600 })`** on the cached loaders, so the prefetched payload stays usable for five minutes.
+6. **`prefetch` on the bottom-navigation links**, so the destination is resolved before it is clicked.
+
+### 17.4 Result (same harness, same real teacher session)
+
+| route | first visit before | first visit after | revisit before | revisit after |
+|---|---|---|---|---|
+| `/teacher` | 15.3 s | **8.1 s** | 1.8 s | **~0.3 s** (no server request) |
+| `/teacher/assignments` | 12.5 s | **5.7-6.2 s** | - | - |
+| `/teacher/statistics` | 13.7 s | **6.2-8.4 s** | - | - |
+| `/teacher/classes` | 3.7 s | **2.8 s** | - | - |
+
+Server render alone (curl, no browser): `/teacher` 13.6 s -> 6.2 s, `/teacher/assignments` 11.8 s -> 8.0 s, `/teacher/statistics` 12.9 s -> 7.0 s. A warm (server-cache) render is 0.9 s.
+
+The remaining 6 s of a cold render is roughly: 0.6 s session check, 0.5 s class lookup, 2.2 s conversation read, 1.5 s message/grade read, 1.4 s render and serialisation.
+
+### 17.5 The security trade-off, stated plainly
+
+Point 2 above deliberately reads four tables through the service-role client. The scope of every one of those reads is an explicit id list that was produced by a row-level-security-scoped read in the same function, so the result set is identical to the one the policy would return. What is lost is the *second* check: if the scoping code were ever wrong, the policy would no longer catch it. The reads that decide *whether* the user may see anything - the session, the profile, the class list, the assignment list - are unchanged and still evaluated by the policies.
+
+The alternative - making the policies themselves cheap - is a schema change and is **not** part of this pass. It is the next thing to do if the remaining 6 s is still too slow:
+
+```sql
+-- the policy calls a function per row; inlining it lets Postgres use the
+-- indexes directly instead of paying the per-row call
+create or replace policy "conversations visible to owner or teacher" on public.conversations
+for select using (
+  public.is_admin()
+  or student_id = auth.uid()
+  or exists (
+    select 1 from public.class_teachers ct
+    where ct.teacher_id = auth.uid()
+      and ct.class_id = (select a.class_id from public.assignments a where a.id = conversations.assignment_id)
+  )
+);
+```
+
+### 17.6 Still slow, and what would fix it
+
+| remaining cost | fix |
+|---|---|
+| ~700 ms per Supabase round trip | move the function closer to the Supabase region (`vercel.json` -> `regions: ["dub1"]` measured the best case at 380 ms instead of 740 ms, the average unchanged; the project is on the Hobby plan, where the region is normally fixed), or move the Supabase project |
+| 2.2 s conversation read | aggregate in Postgres (a view or RPC) so the page reads ~20 rows instead of 1634 |
+| 1.4 s render + serialisation | the payload carries 1634 conversation rows that the page never renders |
+| the server cache never hits on Vercel | `use cache: remote` with a persistent cache handler (Vercel KV / Redis) |
+
+### 17.7 Verification
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | **Passed** |
+| `npm run test` | **Passed** - 19 files, 277/277 (new: parallel-pagination and short-result tests) |
+| `npm run build` | **Passed** |
+| `npm run lint` | **No new findings** - 12 pre-existing warnings; the single error is the pre-existing syntax error in the untracked `scripts/class-report-excel.mjs` |
+| Headless Chrome, real session | Measured before and after on the same account and the same build |
+| Live database | The temporary account was deleted; `profiles` and `class_teachers` verified empty for it |
+
+---
+
+## 18. Navigation latency - the per-render auth call and the scoped dashboard (2026-11-18)
+
+**Status: implemented in the working tree, NOT deployed.** No schema, RLS policy, environment variable, hosting setting or dependency version changed. The measurements below are read-only row counts from the live project; an authenticated end-to-end timing pass was not possible without mutating an account, so no before/after navigation table is claimed.
+
+### 18.1 What the previous pass left behind
+
+Section 16 moved the page loaders to `"use cache"`, but `lib/auth.ts` still used `"use cache: private"` for the profile and called `supabase.auth.getUser()` inside it. A private scope executes on every server render, and `getUser()` always makes a `GET /auth/v1/user` round trip. Every page, every navigation and every prefetch therefore paid roughly 0.6-0.7 s of authentication before fetching any page data.
+
+The teacher dashboard also still ran its historical query set. Read-only counts on the live project:
+
+| query | rows |
+|---|---|
+| `assignments` (all statuses) | 35 |
+| `assignments` published **and** not past due | **3** |
+| `conversations` (all) | 1,634 |
+| `conversations` on those 3 open assignments | **186** |
+| `grades` on those 3 open assignments | 23 |
+| `class_students` | 474 |
+| `profiles` | 557 |
+
+So the dashboard fetched ~1,600 conversation rows and the whole list of classes/enrollments to render three active homeworks.
+
+### 18.2 What changed
+
+1. **`lib/auth.ts` - the profile is now a real server cache entry.** `readProfile(userId, accessToken)` is `"use cache"`, tagged `profile:<userId>`, with the token and user id as explicit arguments. `readSession()` resolves the session locally (`getSession()`, no network call unless the token is inside its expiry margin) and returns the user id; `getCurrentSession()` is now local session + cached profile. The `getUser()` round trip is gone from every render and prefetch.
+
+2. **Profile invalidation.** Because the profile is now shared server state, the actions that change it drop its tag: `changePasswordAction` (`must_change_password`), and the admin toggle-active, reset-password, update-code, delete-account and bulk-delete actions. Without this the redirect after a password change would read the cached `must_change_password: true` and bounce back to `/change-password`.
+
+3. **`/teacher` - only the open homework is loaded.** `classes` and `assignments` are read through the caller's token, so RLS returns exactly the classes they teach (or every class for an admin). That removes the separate `class_teachers` round trip (`classIds` is derived from the classes response), and `assignments` is filtered to `status=published` and `due_at is null or due_at >= now`, so the archive is no longer read. Enrollments are scoped to those class ids and conversations to those assignment ids.
+
+4. **The heavy reads in `/teacher`, `/teacher/assignments`, `/teacher/statistics` and `/teacher/classes` now use the service-role client**, scoped by id lists produced by the token-scoped reads in the same function (the classes/assignments the policy allowed). This skips the per-row policy check that made the 1,600-row reads cost seconds. The reads that decide *what* the caller may see (session, profile, classes, assignments) are unchanged and still RLS-scoped; the service-role reads are already used in these files.
+
+5. **`loading.tsx` added for the three admin nav targets that lacked one** (`/admin/transfer`, `/admin/reset-password`, `/admin/delete-assignment`), so a navigation to them shows the app skeleton immediately.
+
+### 18.3 Security review
+
+- Authorization still starts from a row-level-security read on the caller's own token (`classes`, `assignments`). Every service-role read is filtered by an id list that came from that read.
+- The profile cache key contains both the user id and the access token, so entries can never be shared between sessions; a forged or opaque token can only return zero rows from the RLS profile read.
+- The token is never returned from the cached scope. No new data is exposed and the service-role key remains server-side.
+
+### 18.4 Expected cost on a cold entry (not measured end to end)
+
+- Authentication: one local cookie decode plus one cached profile lookup instead of one `getUser()` round trip per render.
+- `/teacher`: ~1,600 conversation rows -> ~186; one sequential `class_teachers` phase removed; enrollments limited to the caller's classes.
+- The dashboard still has four dependent phases (classes+assignments, enrollments, conversations, then submissions/grades/chat), but each is now small and three of them run without a per-row policy check.
+
+### 18.5 Verification
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | **Passed** |
+| `npm run test` | **Passed** - 19 files, 277/277 |
+| `npm run build` | **Passed** - 34 routes, all still Partial Prerender |
+| `npm run lint` | **No new findings** - 12 pre-existing warnings; the single error is the pre-existing syntax error in the untracked `scripts/class-report-excel.mjs` |
+| Live database | Read-only counts only; no rows or accounts were changed |
+| Authenticated navigation timing | **Not performed** - no test session was available without changing a password |

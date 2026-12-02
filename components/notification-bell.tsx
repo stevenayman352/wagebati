@@ -127,7 +127,7 @@ export function NotificationBell({ userId, initialUnread }: { userId: string; in
                     <Badge variant={n.is_read ? "outline" : "default"}>{TYPE_LABEL[n.type] ?? n.type}</Badge>
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium">{n.title}</p>
-                      <p className="truncate text-xs text-muted-foreground">
+                      <p className="line-clamp-2 whitespace-pre-line break-words text-xs text-muted-foreground">
                         {n.body} · {timeAgo(n.created_at)}
                       </p>
                     </div>
@@ -147,7 +147,7 @@ export function NotificationBell({ userId, initialUnread }: { userId: string; in
             </div>
 
             <div className="border-t p-2">
-              <Link href="/notifications" className="block rounded-md px-3 py-2 text-center text-sm font-medium text-primary hover:bg-muted" onClick={() => setOpen(false)}>
+              <Link href="/notifications" prefetch className="block rounded-md px-3 py-2 text-center text-sm font-medium text-primary hover:bg-muted" onClick={() => setOpen(false)}>
                 عرض كل الإشعارات
               </Link>
             </div>

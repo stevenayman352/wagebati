@@ -1,4 +1,5 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { fetchAllInChunks } from "@/lib/supabase/fetch-all";
 
 /**
  * Grade rows for the admin grade sheet.
@@ -27,12 +28,19 @@ export type AdminGradeRow = {
 export async function fetchGradesForAssignments(assignmentIds: string[]): Promise<AdminGradeRow[]> {
   if (assignmentIds.length === 0) return [];
   const admin = createSupabaseAdminClient();
-  const { data, error } = await admin
-    .from("grades")
-    .select("conversation_id, assignment_id, student_id, grade")
-    .in("assignment_id", assignmentIds);
-  if (error) throw new Error(error.message);
-  return (data ?? []) as AdminGradeRow[];
+  // PostgREST silently stops at the project's max-rows cap (1000), so an
+  // unpaged read dropped every grade past the first page. Chunking keeps the
+  // id list inside the request-URL budget and paging walks past the cap.
+  return fetchAllInChunks<AdminGradeRow>(assignmentIds, (chunk, range) =>
+    admin
+      .from("grades")
+      .select("conversation_id, assignment_id, student_id, grade", {
+        count: range.from === 0 ? "exact" : undefined
+      })
+      .in("assignment_id", chunk)
+      .order("id")
+      .range(range.from, range.to)
+  );
 }
 
 export async function writeGradeRow(row: {

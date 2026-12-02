@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { read, utils, write } from "xlsx";
 import {
   buildAccountTemplateBuffer,
+  buildImportPreview,
   parseImportFile,
   validateImportRows,
   type ParsedImportRow
@@ -145,6 +146,51 @@ describe("validateImportRows", () => {
     const admin = validateImportRows([{ ...base, role: "admin" }], options);
     expect(teacher.valid[0].role).toBe("teacher");
     expect(admin.valid[0].role).toBe("admin");
+  });
+});
+
+describe("buildImportPreview", () => {
+  const base: ParsedImportRow = {
+    row: 2,
+    code: "mm123",
+    name: "محمد",
+    role: "student",
+    className: "الصف الأول",
+    password: "secretpass"
+  };
+
+  it("keeps rejected rows and reports whose code it already is", () => {
+    const preview = buildImportPreview([{ ...base, code: "used00" }], {
+      existingAccounts: [["used00", "محمد أحمد"]],
+      classNames: ["الصف الأول"]
+    });
+
+    expect(preview.rows).toHaveLength(1);
+    expect(preview.rows[0].conflictName).toBe("محمد أحمد");
+    expect(preview.rows[0].issues[0].message).toContain("محمد أحمد");
+    expect(preview.ready).toBe(0);
+    expect(preview.conflicts).toBe(1);
+  });
+
+  it("flags duplicate codes inside the file and counts the ready rows", () => {
+    const preview = buildImportPreview([base, { ...base, row: 3, name: "علي" }], {
+      existingAccounts: [],
+      classNames: ["الصف الأول"]
+    });
+
+    expect(preview.total).toBe(2);
+    expect(preview.ready).toBe(1);
+    expect(preview.rows[1].issues[0].message).toContain("مكرر");
+  });
+
+  it("keeps rows with other errors so the admin can review them", () => {
+    const preview = buildImportPreview([{ ...base, role: "principal" }], {
+      existingAccounts: [],
+      classNames: ["الصف الأول"]
+    });
+
+    expect(preview.rows[0].resolvedRole).toBeNull();
+    expect(preview.rows[0].issues.map((issue) => issue.column)).toContain("role");
   });
 });
 

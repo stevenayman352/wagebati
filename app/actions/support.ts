@@ -231,6 +231,14 @@ async function postAsGuest(
     file_name: kind === "text" ? null : parsed.data.fileName,
     mime_type: kind === "text" ? null : parsed.data.mimeType,
     file_size: kind === "text" ? null : parsed.data.fileSize,
+    original_file_size:
+      kind === "text" ? null : (parsed.data.originalFileSize ?? parsed.data.fileSize ?? null),
+    compression_status:
+      kind === "text"
+        ? null
+        : kind === "voice"
+          ? "not_applicable"
+          : (parsed.data.compressionStatus ?? "unknown"),
     duration_seconds: kind === "voice" ? parsed.data.durationSeconds : null,
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });
@@ -308,6 +316,14 @@ async function postAsUser(formData: FormData, kind: SupportKind): Promise<Action
     file_name: kind === "text" ? null : parsed.data.fileName,
     mime_type: kind === "text" ? null : parsed.data.mimeType,
     file_size: kind === "text" ? null : parsed.data.fileSize,
+    original_file_size:
+      kind === "text" ? null : (parsed.data.originalFileSize ?? parsed.data.fileSize ?? null),
+    compression_status:
+      kind === "text"
+        ? null
+        : kind === "voice"
+          ? "not_applicable"
+          : (parsed.data.compressionStatus ?? "unknown"),
     duration_seconds: kind === "voice" ? parsed.data.durationSeconds : null,
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });

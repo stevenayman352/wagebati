@@ -2,43 +2,66 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Bell, BellOff, Settings, X } from "lucide-react";
+import { Bell, BellOff, X } from "lucide-react";
+import {
+  ensurePushSubscription,
+  isIOSDevice,
+  isStandaloneMode,
+  pushSupported
+} from "@/lib/push-client";
 
-type NotificationState = NotificationPermission | "checking";
+type PermissionState = NotificationPermission | "checking" | "unsupported" | "need-install";
 
 export function NotificationGate({ children }: { children: React.ReactNode }) {
-  const [permission, setPermission] = useState<NotificationState>("checking");
+  const [permission, setPermission] = useState<PermissionState>("checking");
   const [dismissed, setDismissed] = useState(false);
+  const [working, setWorking] = useState(false);
 
   useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      if ("Notification" in window) {
-        setPermission(Notification.permission);
-      } else {
-        setPermission("granted");
-      }
-    });
-
-    const sync = () => {
-      if ("Notification" in window) setPermission(Notification.permission);
-    };
-    window.addEventListener("permissionchange", sync);
-    return () => {
-      window.cancelAnimationFrame(id);
-      window.removeEventListener("permissionchange", sync);
-    };
+    if (!pushSupported()) {
+      setPermission(isIOSDevice() && !isStandaloneMode() ? "need-install" : "unsupported");
+      return;
+    }
+    setPermission(Notification.permission);
+    if (Notification.permission === "granted") {
+      void ensurePushSubscription({ requestPermission: false });
+    }
   }, []);
 
-  async function requestPermission() {
-    if ("Notification" in window) {
-      const result = await Notification.requestPermission();
-      setPermission(result);
-      if (result === "granted") setDismissed(true);
+  async function enable() {
+    if (permission === "unsupported") return;
+    if (isIOSDevice() && !isStandaloneMode()) {
+      setPermission("need-install");
+      return;
+    }
+    setWorking(true);
+    try {
+      if ("Notification" in window && Notification.permission === "default") {
+        await Notification.requestPermission();
+      }
+      const result = await ensurePushSubscription({ requestPermission: false });
+      if (result.status === "subscribed") {
+        setPermission("granted");
+        setDismissed(true);
+      } else if (result.status === "denied" || ("Notification" in window && Notification.permission === "denied")) {
+        setPermission("denied");
+      } else if (result.status === "need-install") {
+        setPermission("need-install");
+      } else if (result.status === "unsupported") {
+        setPermission("unsupported");
+      } else {
+        setPermission("Notification" in window ? Notification.permission : "unsupported");
+      }
+    } finally {
+      setWorking(false);
     }
   }
 
   const needsPrompt =
-    !dismissed && permission !== "checking" && permission !== "granted";
+    !dismissed &&
+    permission !== "checking" &&
+    permission !== "granted" &&
+    permission !== "unsupported";
 
   return (
     <>
@@ -54,42 +77,25 @@ export function NotificationGate({ children }: { children: React.ReactNode }) {
               ) : (
                 <Bell className="size-4 shrink-0 text-primary" />
               )}
-              {permission === "denied" ? (
-                <p className="min-w-0 truncate text-muted-foreground">
-                  الإشعارات محظورة من إعدادات المتصفح.
-                  <a
-                    href="#"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      void requestPermission();
-                    }}
-                    className="hover:underline"
-                  >
-                    افتح الإعدادات
-                  </a>
-                </p>
-              ) : (
-                <p className="min-w-0 truncate text-muted-foreground">فعّل الإشعارات لتصلك تنبيهات الواجبات.</p>
-              )}
+              <p className="min-w-0 text-muted-foreground">
+                {permission === "denied"
+                  ? "الإشعارات معطّلة. فعّلها من إعدادات المتصفح/التطبيق ثم أعد المحاولة."
+                  : permission === "need-install"
+                    ? "على iPhone: افتح الموقع في Safari ثم «مشاركة» > «إضافة إلى الشاشة الرئيسية» وافتح التطبيق المثبّت لتفعيل الإشعارات."
+                    : "فعّل الإشعارات لتصلك تنبيهات الواجبات فوراً."}
+              </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {permission === "denied" ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>
-                  <Settings className="size-3.5" />
-                  إعدادات
-                </Button>
-              ) : (
-                <Button type="button" size="sm" onClick={() => void requestPermission()}>
-                  تفعيل
-                </Button>
-              )}
+              <Button type="button" size="sm" onClick={() => void enable()} disabled={working}>
+                {working ? "جارٍ..." : "تفعيل"}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 className="size-7 rounded-full"
                 onClick={() => setDismissed(true)}
-                aria-label="إخفاء"
+                aria-label="إغلاق"
               >
                 <X className="size-4" />
               </Button>

@@ -1,8 +1,8 @@
 import { AdminLayout } from "@/components/admin-layout";
 import { AdminSection } from "@/components/admin-section";
 import { AccountsFilter } from "@/components/accounts-filter";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { cacheLife, cacheTag } from "next/cache";
 import { Users } from "lucide-react";
 
@@ -25,12 +25,12 @@ type Row = {
   created_at: string;
 };
 
-async function loadAdminAccounts(profileId: string) {
-  "use cache: private";
+async function loadAdminAccounts(profileId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`accounts:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [usersRes, classesRes, studentsRes, teachersRes] = await Promise.all([
     supabase.from("profiles").select("id, full_name, email, code, role, is_active, must_change_password, initial_password, created_at").order("created_at", { ascending: false }),
@@ -57,30 +57,33 @@ export default async function AdminAccountsPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const params = await searchParams;
-  const profile = await requireRole(["admin"]);
+  const { profile, accessToken } = await requireSession(["admin"]);
 
-  const data = await loadAdminAccounts(profile.id);
+  const data = await loadAdminAccounts(profile.id, accessToken);
 
   const classNames = new Map<string, string>(data.classNames.map((c) => [c.id, c.name]));
   const userClasses = new Map<string, string[]>();
-  data.studentLinks.forEach((l) => {
-    const name = classNames.get(l.classId);
-    if (!name) return;
-    const arr = userClasses.get(l.userId) ?? [];
-    if (!arr.includes(name)) arr.push(name);
-    userClasses.set(l.userId, arr);
-  });
-  data.teacherLinks.forEach((l) => {
-    const name = classNames.get(l.classId);
-    if (!name) return;
-    const arr = userClasses.get(l.userId) ?? [];
-    if (!arr.includes(name)) arr.push(name);
-    userClasses.set(l.userId, arr);
-  });
+  const userClassIds = new Map<string, string[]>();
+  const addClassLink = (links: Array<{ classId: string; userId: string }>) => {
+    links.forEach((l) => {
+      const name = classNames.get(l.classId);
+      if (!name) return;
+      const names = userClasses.get(l.userId) ?? [];
+      if (!names.includes(name)) names.push(name);
+      userClasses.set(l.userId, names);
+
+      const ids = userClassIds.get(l.userId) ?? [];
+      if (!ids.includes(l.classId)) ids.push(l.classId);
+      userClassIds.set(l.userId, ids);
+    });
+  };
+  addClassLink(data.studentLinks);
+  addClassLink(data.teacherLinks);
 
   const rows = data.users.map((u) => ({
     ...u,
-    classes: userClasses.get(u.id) ?? []
+    classes: userClasses.get(u.id) ?? [],
+    classIds: userClassIds.get(u.id) ?? []
   }));
 
   const errorText = params.error ? errorMessages[params.error] ?? null : null;

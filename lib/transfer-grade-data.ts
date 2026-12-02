@@ -77,6 +77,7 @@ export async function loadTransferGradePreview(
             admin
               .from("classes")
               .select("id, name, grade_label")
+              .is("deleted_at", null)
               .in("id", chunk)
               .order("id")
               .range(range.from, range.to)

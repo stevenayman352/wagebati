@@ -1,4 +1,6 @@
+import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import type { Profile } from "@/lib/types";
 
 /**
@@ -51,13 +53,21 @@ export async function supportUnreadCounts(
 /**
  * Scalar badge total. Kept as its own function so the badge is one round trip
  * rather than summing the per-thread result in JavaScript on every admin page.
+ *
+ * Cached server-side: the badge is rendered on every admin page, and the
+ * number only changes when a support message arrives. The caller's access
+ * token is part of the cache key, so the entry stays private to the session
+ * that filled it.
  */
-export async function supportUnreadTotal(profile: Pick<Profile, "id" | "role">): Promise<number> {
-  const { createSupabaseServerClient } = await import("@/lib/supabase/server");
-  const supabase = await createSupabaseServerClient();
+export async function supportUnreadTotal(readerKey: string, accessToken: string): Promise<number> {
+  "use cache";
+  cacheTag(`support-unread:${readerKey}`);
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
+
+  const supabase = createSupabaseTokenClient(accessToken);
 
   const { data, error } = await supabase.rpc("support_unread_total", {
-    p_reader_key: readerKeyForProfile(profile)
+    p_reader_key: readerKey
   });
 
   if (error) {

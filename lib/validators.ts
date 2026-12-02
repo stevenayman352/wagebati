@@ -35,9 +35,9 @@ export const assignmentSchema = z.object({
   dueAt: z
     .string()
     .trim()
-    .refine((v) => !Number.isNaN(Date.parse(v)), "موعد التسليم مطلوب"),
+    .refine((v) => !Number.isNaN(Date.parse(v)), "اخر موعد للتسليم مطلوب"),
   maxGrade: z.preprocess(
-    (v) => (v === "" || v === null || v === undefined ? "20" : v),
+    (v) => (v === "" || v === null || v === undefined ? "10" : v),
     z.coerce.number().min(0.5).max(1000)
   )
 });
@@ -49,9 +49,9 @@ export const assignmentUpdateSchema = z.object({
   dueAt: z
     .string()
     .trim()
-    .refine((v) => !Number.isNaN(Date.parse(v)), "موعد التسليم مطلوب"),
+    .refine((v) => !Number.isNaN(Date.parse(v)), "اخر موعد للتسليم مطلوب"),
   maxGrade: z.preprocess(
-    (v) => (v === "" || v === null || v === undefined ? "20" : v),
+    (v) => (v === "" || v === null || v === undefined ? "10" : v),
     z.coerce.number().min(0.5).max(1000)
   )
 });
@@ -61,7 +61,7 @@ export const reopenAssignmentSchema = z.object({
   dueAt: z
     .string()
     .trim()
-    .refine((v) => v === "" || !Number.isNaN(Date.parse(v)), "موعد التسليم غير صالح")
+    .refine((v) => v === "" || !Number.isNaN(Date.parse(v)), "اخر موعد للتسليم غير صالح")
     .transform((v) => (v === "" ? null : v))
     .refine((v) => v === null || Date.parse(v) > Date.now(), "الموعد يجب أن يكون في المستقبل")
 });
@@ -78,6 +78,13 @@ export const attachmentSchema = z.object({
   fileSize: z.coerce.number().int().positive().max(10485760)
 });
 
+export const compressionStatusSchema = z.enum([
+  "compressed",
+  "skipped",
+  "failed",
+  "not_applicable"
+]);
+
 export const messageSchema = z.object({
   conversationId: z.string().uuid(),
   kind: z.enum(["text", "voice", "video", "image"]),
@@ -86,6 +93,8 @@ export const messageSchema = z.object({
   fileName: z.string().trim().max(255).optional(),
   mimeType: z.string().trim().max(120).optional(),
   fileSize: z.coerce.number().int().positive().max(PLATFORM_MAX_BYTES).optional(),
+  originalFileSize: z.coerce.number().int().positive().max(PLATFORM_MAX_BYTES).optional().nullable(),
+  compressionStatus: compressionStatusSchema.optional().nullable(),
   durationSeconds: z.coerce.number().int().min(1).max(3600).optional(),
   replyToMessageId: z.string().uuid().optional().nullable()
 });
@@ -123,7 +132,9 @@ const submittedMediaSchema = z.object({
   path: z.string().trim().min(1).max(600),
   name: z.string().trim().min(1).max(255),
   mime: z.string().trim().min(1).max(120),
-  size: z.coerce.number().positive()
+  size: z.coerce.number().positive(),
+  originalSize: z.coerce.number().positive().max(PLATFORM_MAX_BYTES).optional().nullable(),
+  compressionStatus: compressionStatusSchema.optional().nullable()
 });
 
 export const videoMediaSchema = submittedMediaSchema.refine(

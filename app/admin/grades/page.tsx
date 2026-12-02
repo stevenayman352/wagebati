@@ -2,8 +2,8 @@ import { AdminLayout } from "@/components/admin-layout";
 import { AdminSection } from "@/components/admin-section";
 import { GradeClassPicker } from "@/components/admin/grade-class-picker";
 import { GradesSheet } from "@/components/admin/grades-sheet";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { fetchGradesForAssignments } from "@/lib/admin-grades";
 import { cacheLife, cacheTag } from "next/cache";
 import { Table2 } from "lucide-react";
@@ -22,12 +22,12 @@ export const metadata = { title: "جدول الدرجات" };
  * The classes the admin can pick from. Kept separate from the sheet itself so
  * the picker renders even when no class is selected yet.
  */
-async function loadGradeClasses(adminId: string): Promise<GradeClassOption[]> {
-  "use cache: private";
+async function loadGradeClasses(adminId: string, sessionToken: string): Promise<GradeClassOption[]> {
+  "use cache";
   cacheTag(`grades:${adminId}`);
-  cacheLife({ stale: 300 });
+  cacheLife({ stale: 300, revalidate: 300, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
   const { data } = await supabase.from("classes").select("id, name, grade_label");
 
   return (data ?? [])
@@ -55,18 +55,19 @@ type ConversationRow = {
  */
 async function loadGradeSheet(
   adminId: string,
-  classId: string
+  classId: string,
+  sessionToken: string
 ): Promise<{
   className: string;
   students: GradeSheetStudent[];
   assignments: GradeSheetAssignment[];
   cells: GradeSheetCells;
 }> {
-  "use cache: private";
+  "use cache";
   cacheTag(`grades:${adminId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [classRes, studentsRes, assignmentsRes] = await Promise.all([
     supabase.from("classes").select("name").eq("id", classId).maybeSingle(),
@@ -134,14 +135,14 @@ export default async function AdminGradesPage({
 }: {
   searchParams: Promise<{ class?: string }>;
 }) {
-  const profile = await requireRole(["admin"]);
+  const { profile, accessToken } = await requireSession(["admin"]);
   const { class: classParam } = await searchParams;
 
-  const classes = await loadGradeClasses(profile.id);
+  const classes = await loadGradeClasses(profile.id, accessToken);
   const selectedId =
     classParam && classes.some((c) => c.id === classParam) ? classParam : classes[0]?.id ?? "";
 
-  const sheet = selectedId ? await loadGradeSheet(profile.id, selectedId) : null;
+  const sheet = selectedId ? await loadGradeSheet(profile.id, selectedId, accessToken) : null;
 
   return (
     <AdminLayout

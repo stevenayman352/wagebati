@@ -2,12 +2,13 @@
 
 import { Fragment, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
-import { markConversationReadAction } from "@/app/actions/messages";
+import { deleteMessageAction, markConversationReadAction } from "@/app/actions/messages";
 import { MediaViewer } from "@/components/media-viewer";
 import { VoiceMessagePlayer } from "@/components/voice-message-player";
 import { formatAppTime } from "@/lib/dates";
 import { cn } from "@/lib/utils";
-import { Trophy } from "lucide-react";
+import { Trash2, Trophy } from "lucide-react";
+import { LinkifiedText } from "@/components/linkified-text";
 
 export type ThreadMessage = {
   id: string;
@@ -19,8 +20,12 @@ export type ThreadMessage = {
   file_name: string | null;
   mime_type: string | null;
   file_size: number | null;
+  original_file_size?: number | null;
+  compression_status?: string | null;
   duration_seconds: number | null;
   deleted_from_storage_at: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   reply_to_message_id: string | null;
   created_at: string;
   /**
@@ -146,7 +151,8 @@ const MessageBubble = memo(function MessageBubble({
   replied,
   url,
   onOpenViewer,
-  onReply
+  onReply,
+  onDelete
 }: {
   m: ThreadMessage;
   mine: boolean;
@@ -156,6 +162,7 @@ const MessageBubble = memo(function MessageBubble({
   url: string | null | undefined;
   onOpenViewer: (kind: "image" | "video", src: string, fileName: string) => void;
   onReply?: (message: ThreadMessage) => void;
+  onDelete?: (message: ThreadMessage) => void;
 }) {
   const swipeRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -210,20 +217,17 @@ const MessageBubble = memo(function MessageBubble({
             )}
           >
             <p className="mb-0.5 truncate font-bold">رد على {nameFor(replied, replied.sender_id === mineId)}</p>
-            <p className="truncate opacity-80">{quotePreview(replied)}</p>
+            <p className="truncate opacity-80">{replied.deleted_at ? "تم حذف الرسالة" : quotePreview(replied)}</p>
           </div>
         ) : null}
-        {/* dir="auto" lets the browser pick the paragraph direction from the first
-          strong character. Without it an RTL container reorders an all-Latin body
-                like "2026@student26" into "@student262026". wrap-anywhere keeps a
-                long unbroken string (a URL, an id) from forcing the bubble wider
-                than the screen and breaking the page layout. */}
-      {m.kind === "text" ? (
+        {m.deleted_at ? (
+          <p className="text-xs italic opacity-80">تم حذف هذه الرسالة.</p>
+        ) : m.kind === "text" ? (
             <p dir="auto" className="wrap-anywhere whitespace-pre-wrap leading-snug">
-          {m.body}
+          <LinkifiedText text={m.body} linkClassName={mine ? "text-sky-200 decoration-sky-200/80" : "text-sky-500"} />
         </p>
       ) : null}
-        {m.kind === "image" && m.storage_path && !m.deleted_from_storage_at ? (
+        {m.kind === "image" && m.storage_path && !m.deleted_from_storage_at && !m.deleted_at ? (
           <button
             type="button"
             className="block cursor-pointer p-0"
@@ -241,13 +245,13 @@ const MessageBubble = memo(function MessageBubble({
             />
           </button>
         ) : null}
-        {m.kind === "voice" && m.storage_path && !m.deleted_from_storage_at ? (
+        {m.kind === "voice" && m.storage_path && !m.deleted_from_storage_at && !m.deleted_at ? (
           <VoiceMessagePlayer src={url ?? ""} mine={mine} />
         ) : null}
-        {m.kind === "video" && m.storage_path && !m.deleted_from_storage_at ? (
+        {m.kind === "video" && m.storage_path && !m.deleted_from_storage_at && !m.deleted_at ? (
           <VideoThumbnail url={url} mine={mine} m={m} onOpenViewer={onOpenViewer} />
         ) : null}
-        {m.deleted_from_storage_at ? (
+        {m.deleted_from_storage_at && !m.deleted_at ? (
           <p className="text-xs opacity-80">تم حذف الملف من التخزين وبقي السجل محفوظًا.</p>
         ) : null}
         <div
@@ -258,6 +262,11 @@ const MessageBubble = memo(function MessageBubble({
         >
           {!mine ? <span className="font-semibold">{senderName}</span> : null}
           <span>{formatTime(m.created_at)}</span>
+          {mine && !m.deleted_at && !m._pending && onDelete ? (
+            <button type="button" onClick={() => onDelete(m)} className="rounded p-0.5 opacity-70 hover:opacity-100" aria-label="حذف الرسالة">
+              <Trash2 className="size-3" />
+            </button>
+          ) : null}
         </div>
       </div>
     </article>
@@ -321,7 +330,7 @@ function VideoThumbnail({
         className="pointer-events-none max-h-80 w-full rounded-lg border"
         muted
         playsInline
-        controls
+        preload="metadata"
       />
     </button>
   );
@@ -345,6 +354,7 @@ export type ConversationThreadProps = {
   mineId: string;
   fill?: boolean;
   onReply?: (message: ThreadMessage) => void;
+  onDelete?: (message: ThreadMessage) => Promise<void> | void;
   showGrade?: boolean;
   grade?: number | null;
   maxGrade?: number;
@@ -373,6 +383,12 @@ export type ConversationThreadProps = {
   emptyText?: string;
 };
 
+async function defaultDeleteMessage(message: ThreadMessage) {
+  const fd = new FormData();
+  fd.set("messageId", message.id);
+  await deleteMessageAction({ ok: false, message: "" }, fd);
+}
+
 export const ConversationThread = forwardRef<ConversationThreadHandle, ConversationThreadProps>(
   function ConversationThread({
     conversationId,
@@ -381,6 +397,7 @@ export const ConversationThread = forwardRef<ConversationThreadHandle, Conversat
     mineId,
     fill = false,
     onReply,
+    onDelete = defaultDeleteMessage,
     showGrade = false,
     grade = null,
     maxGrade = 20,
@@ -502,6 +519,15 @@ export const ConversationThread = forwardRef<ConversationThreadHandle, Conversat
             setUrls((prev) => ({ ...prev, [m.id]: data?.signedUrl ?? null }));
           }
           readConversation(conversationId);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table, filter: `${idColumn}=eq.${conversationId}` },
+        (payload) => {
+          const raw = payload.new as Record<string, unknown>;
+          const m = mapRowRef.current ? mapRowRef.current(raw) : (raw as unknown as ThreadMessage);
+          setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, ...m } : x)));
         }
       )
       .subscribe();
@@ -659,6 +685,12 @@ export const ConversationThread = forwardRef<ConversationThreadHandle, Conversat
 
   const handleCloseViewer = useCallback(() => setViewer(null), []);
 
+  const handleDelete = useCallback(async (message: ThreadMessage) => {
+    if (!window.confirm("حذف الرسالة؟")) return;
+    setMessages((prev) => prev.map((m) => m.id === message.id ? { ...m, deleted_at: new Date().toISOString(), body: "", storage_path: null, file_name: null, mime_type: null, file_size: null, duration_seconds: null } : m));
+    await onDelete(message);
+  }, [onDelete]);
+
   useImperativeHandle(ref, () => ({
     addPending: (msg) => {
       setMessages((prev) => addPendingMessage(prev, msg));
@@ -702,6 +734,7 @@ export const ConversationThread = forwardRef<ConversationThreadHandle, Conversat
               url={urls[m.id]}
               onOpenViewer={handleOpenViewer}
               onReply={onReply}
+              onDelete={handleDelete}
             />
           </Fragment>
         );

@@ -59,7 +59,7 @@ export function AssignmentDeleteTool() {
                 <div className="min-w-0">
                   <p className="font-semibold">{m.title}</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    {[m.className, m.teacherName ? `معلم: ${m.teacherName}` : "", `${m.conversationCount} محادثة`]
+                    {[m.className, m.teacherName ? `المدرس: ${m.teacherName}` : "", `${m.conversationCount} محادثة`]
                       .filter(Boolean)
                       .join(" · ")}
                     {m.dueAt ? ` · التسليم: ${formatAppDate(m.dueAt)}` : ""}

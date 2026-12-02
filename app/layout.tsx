@@ -38,9 +38,17 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const supabaseOrigin = process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin
+    : null;
+
   return (
     <html lang="ar" dir="rtl" className={cn("font-sans", cairo.variable, amiri.variable)}>
-      <body>
+      <head>
+        {supabaseOrigin ? <link rel="preconnect" href={supabaseOrigin} crossOrigin="" /> : null}
+        {supabaseOrigin ? <link rel="dns-prefetch" href={supabaseOrigin} /> : null}
+      </head>
+      <body className="overflow-x-hidden">
         <Suspense fallback={null}>
           <PwaRegister />
         </Suspense>

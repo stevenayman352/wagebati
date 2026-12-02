@@ -1,4 +1,4 @@
-import { LayoutGrid, Users, GraduationCap, RefreshCw, Trash2, LifeBuoy, ArrowRightLeft, Table2, type LucideIcon } from "lucide-react";
+import { LayoutGrid, Users, GraduationCap, RefreshCw, Trash2, LifeBuoy, ArrowRightLeft, Table2, ClipboardList, BarChart3, Bell, History, type LucideIcon } from "lucide-react";
 
 /**
  * Single source for the admin menu. This array used to be copy-pasted into both
@@ -17,10 +17,19 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { href: "/admin/support", label: "الدعم", icon: LifeBuoy },
   { href: "/admin/accounts", label: "الحسابات", icon: Users },
   { href: "/admin/classes", label: "الصفوف", icon: GraduationCap },
-  { href: "/admin/grades", label: "جدول الدرجات", icon: Table2 },
-  { href: "/admin/transfer", label: "نقل الطلاب", icon: ArrowRightLeft },
-  { href: "/admin/reset-password", label: "إعادة تعيين كلمة المرور", icon: RefreshCw },
-  { href: "/admin/delete-assignment", label: "حذف واجب", icon: Trash2 }
+  { href: "/admin/grades", label: "سجل الدرجات", icon: Table2 },
+  { href: "/admin/transfer", label: "نقل الصفوف", icon: ArrowRightLeft },
+  { href: "/admin/reset-password", label: "تغيير كلمة مرور حساب", icon: RefreshCw },
+  { href: "/admin/delete-assignment", label: "حذف واجب", icon: Trash2 },
+  { href: "/admin/activity", label: "سجل العمليات", icon: History }
+];
+
+export const ADMIN_TEACHER_NAV: AdminNavItem[] = [
+  { href: "/teacher", label: "صفحة المدرس", icon: LayoutGrid, exact: true },
+  { href: "/teacher/classes", label: "صفوفي", icon: Users },
+  { href: "/teacher/assignments", label: "الواجبات", icon: ClipboardList },
+  { href: "/teacher/statistics", label: "الإحصائيات", icon: BarChart3 },
+  { href: "/notifications", label: "الإشعارات", icon: Bell }
 ];
 
 export const SUPPORT_NAV_HREF = "/admin/support";

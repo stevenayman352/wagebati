@@ -7,19 +7,49 @@ const OVERDUE_CHECK_INTERVAL_MS = 60_000;
 let lastOverdueCheck = 0;
 
 export async function proxy(request: NextRequest) {
+  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith("sb-"));
+
   // App pages are reached from inside the UI only. A fresh browser navigation
-  // (typed/pasted URL, bookmark, external link) is sent to /login; router
-  // navigations, Server Actions and same-page reloads are left alone. See
+  // (typed/pasted URL, bookmark, external link) with no session is sent to
+  // /login; when a session cookie exists we let the request through so deep
+  // links (e.g. notifications) and in-app opens reach the page, which still
+  // enforces auth via requireRole()/getCurrentProfile(). Router navigations,
+  // Server Actions and same-page reloads are left alone. See
   // lib/navigation-guard.ts for the exact rules.
   if (
+    !hasAuthCookie &&
     shouldRedirectToLogin({
       method: request.method,
       pathname: request.nextUrl.pathname,
       headers: request.headers,
-      currentPage: request.cookies.get(CURRENT_PAGE_COOKIE)?.value ?? null
+      currentPage: request.cookies.get(CURRENT_PAGE_COOKIE)?.value ?? null,
+      origin: request.nextUrl.origin
     })
   ) {
     return NextResponse.redirect(new URL("/login", request.url));
+  }
+
+  // A prefetch is a speculative request for a route the router only *might*
+  // navigate to. The pages guard themselves with requireRole()/getCurrentProfile(),
+  // which authenticate independently of this proxy, so spending an auth
+  // round-trip per prefetch buys nothing — and with `partialPrefetching` on,
+  // a page carrying a couple of dozen links produces a couple of dozen
+  // prefetches, each of which was a function invocation plus a network call.
+  // The real navigation still passes through here and refreshes the session.
+  // Next sets `next-router-prefetch` on full prefetches and
+  // `next-router-segment-prefetch` on segment prefetches, so either header
+  // being present means "speculative".
+  const isPrefetch =
+    request.headers.get("next-router-prefetch") !== null ||
+    request.headers.get("next-router-segment-prefetch") !== null ||
+    request.headers.get("purpose") === "prefetch";
+
+  // Anonymous requests have no session to refresh and never reach the overdue
+  // sweep below, and a prefetch must not refresh either. Both are plain
+  // pass-throughs, so return before constructing a Supabase client (and its
+  // cookie adapters) — that work was previously paid on every such request.
+  if (!hasAuthCookie || isPrefetch) {
+    return NextResponse.next({ request });
   }
 
   const supabaseResponse = NextResponse.next({ request });
@@ -48,47 +78,39 @@ export async function proxy(request: NextRequest) {
     }
   );
 
-  // Optimistic check only: when there is no Supabase session cookie there is
-  // nothing to validate or refresh, so skip the auth API round-trip that
-  // would otherwise run on every request (including route prefetches).
+  // Refresh-only. `getSession()` resolves the stored session locally and only
+  // calls the Auth API when the access token is actually within its expiry
+  // margin, in which case it refreshes and writes the rotated cookies through
+  // `setAll` above — so session lifetime is preserved. `getUser()` used to be
+  // called here, which unconditionally issued a `GET /auth/v1/user` round trip
+  // on every authenticated navigation even though the result was discarded.
   //
-  // A prefetch is a speculative request for a route the router only *might*
-  // navigate to. The pages guard themselves with requireRole()/getCurrentProfile(),
-  // which authenticate independently of this proxy, so spending an auth
-  // round-trip per prefetch buys nothing — and with `partialPrefetching` on,
-  // a page carrying a couple of dozen links produces a couple of dozen
-  // prefetches, each of which was a function invocation plus a network call.
-  // The real navigation still passes through here and refreshes the session.
-  // Next sets `next-router-prefetch` on full prefetches and
-  // `next-router-segment-prefetch` on segment prefetches, so either header
-  // being present means "speculative".
-  const isPrefetch =
-    request.headers.get("next-router-prefetch") !== null ||
-    request.headers.get("next-router-segment-prefetch") !== null ||
-    request.headers.get("purpose") === "prefetch";
-  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith("sb-"));
-  if (hasAuthCookie && !isPrefetch) {
-    // Refresh-only. `getSession()` resolves the stored session locally and only
-    // calls the Auth API when the access token is actually within its expiry
-    // margin, in which case it refreshes and writes the rotated cookies through
-    // `setAll` above — so session lifetime is preserved. `getUser()` used to be
-    // called here, which unconditionally issued a `GET /auth/v1/user` round trip
-    // on every authenticated navigation even though the result was discarded.
-    //
-    // Authorization is unaffected: this proxy has never gated access on the
-    // result (it never redirects or blocks) and never will. The authoritative
-    // identity/role check stays in `getCurrentProfile()` (`getUser()`), which
-    // runs inside every protected page, Server Action and API route.
-    await supabase.auth.getSession();
-
-    // Close any conversations whose assignment deadline has passed. Runs after
-    // the response is sent so it never blocks the request, and is throttled so
-    // a burst of requests only triggers one check per instance per minute.
-    const now = Date.now();
-    if (now - lastOverdueCheck >= OVERDUE_CHECK_INTERVAL_MS) {
-      lastOverdueCheck = now;
-      after(() => ensureOverdueConversationsClosed().catch(() => {}));
+  // Authorization is unaffected: this proxy has never gated access on the
+  // result (it never redirects or blocks) and never will. The authoritative
+  // identity/role check stays in `getCurrentProfile()` (the profile read is
+  // RLS-scoped to the session token), which runs inside every protected page,
+  // Server Action and API route.
+  const { error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) {
+    // The refresh token is dead (expired, revoked, or already rotated by
+    // another tab). `getSession()` has already dropped the in-memory session,
+    // but a server component cannot persist that removal because it cannot
+    // write cookies. Clear the stale `sb-*` cookies here, where writing is
+    // allowed, so the browser stops replaying a token that can never work.
+    for (const cookie of request.cookies.getAll()) {
+      if (!cookie.name.startsWith("sb-")) continue;
+      request.cookies.delete(cookie.name);
+      supabaseResponse.cookies.delete(cookie.name);
     }
+  }
+
+  // Close any conversations whose assignment deadline has passed. Runs after
+  // the response is sent so it never blocks the request, and is throttled so
+  // a burst of requests only triggers one check per instance per minute.
+  const now = Date.now();
+  if (now - lastOverdueCheck >= OVERDUE_CHECK_INTERVAL_MS) {
+    lastOverdueCheck = now;
+    after(() => ensureOverdueConversationsClosed().catch(() => {}));
   }
   return supabaseResponse;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -9,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { formatAppDate } from "@/lib/dates";
+import { cn } from "@/lib/utils";
 import { Mic, VideoIcon, History } from "lucide-react";
 
 type SubmissionImage = {
@@ -32,6 +34,52 @@ export type Submission = {
 
 function formatDate(value: string) {
   return formatAppDate(value);
+}
+
+function SubmissionVideo({ src }: { src: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [rate, setRate] = useState<1 | 1.5 | 2>(1);
+
+  function setPlayback(r: 1 | 1.5 | 2) {
+    setRate(r);
+    if (ref.current) ref.current.playbackRate = r;
+  }
+
+  return (
+    <div className="mb-2">
+      <video
+        ref={ref}
+        controls
+        playsInline
+        preload="metadata"
+        src={src}
+        className="max-h-96 w-full rounded-lg border border-border/70"
+        onLoadedMetadata={() => {
+          if (ref.current) ref.current.playbackRate = rate;
+        }}
+      />
+      <div className="mt-1 flex items-center gap-1" dir="ltr">
+        <span className="text-xs text-muted-foreground">Speed</span>
+        {([1, 1.5, 2] as const).map((r) => (
+          <button
+            key={r}
+            type="button"
+            onClick={() => setPlayback(r)}
+            className={cn(
+              "rounded-md border px-2 py-0.5 text-xs font-semibold transition-colors",
+              rate === r
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border bg-background hover:bg-muted"
+            )}
+            aria-label={`سرعة التشغيل ${r}x`}
+            aria-pressed={rate === r}
+          >
+            {r}x
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function SubmissionHistory({
@@ -63,9 +111,7 @@ export function SubmissionHistory({
                 </span>
                 <span className="text-xs text-muted-foreground">{formatDate(s.submitted_at)}</span>
               </div>
-              {s.video_path ? (
-                <video controls src={urls[`video-${s.id}`] ?? ""} className="mb-2 max-h-96 w-full rounded-lg border border-border/70" />
-              ) : null}
+              {s.video_path ? <SubmissionVideo src={urls[`video-${s.id}`] ?? ""} /> : null}
               {s.voice_path ? (
                 <div className="mb-2 flex items-center gap-2 rounded-lg bg-muted/60 px-3 py-2">
                   <Mic className="size-4 shrink-0 text-primary" />

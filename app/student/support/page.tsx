@@ -1,6 +1,6 @@
-import { requireRole } from "@/lib/auth";
+import { requireSession } from "@/lib/auth";
 import { loadStudentSupportThread } from "@/lib/support/queries";
-import { supportUnreadTotal } from "@/lib/support/reader";
+import { supportUnreadTotal, readerKeyForProfile } from "@/lib/support/reader";
 import { SupportChat } from "@/components/support-chat";
 import { StartSupportThread } from "@/components/start-support-thread";
 import { AppNav } from "@/components/app-nav";
@@ -10,11 +10,11 @@ import { LifeBuoy } from "lucide-react";
 export const metadata = { title: "الدعم" };
 
 export default async function StudentSupportPage() {
-  const profile = await requireRole(["student"]);
+  const { profile, accessToken } = await requireSession(["student"]);
 
   const [payload, unread] = await Promise.all([
     loadStudentSupportThread(profile),
-    supportUnreadTotal(profile)
+    supportUnreadTotal(readerKeyForProfile(profile), accessToken)
   ]);
 
   return (

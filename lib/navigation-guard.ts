@@ -64,12 +64,14 @@ export function shouldRedirectToLogin({
   method,
   pathname,
   headers,
-  currentPage
+  currentPage,
+  origin
 }: {
   method: string;
   pathname: string;
   headers: HeaderReader;
   currentPage: string | null;
+  origin?: string;
 }) {
   if (!isProtectedAppPath(pathname)) return false;
   if (!isBrowserDocumentNavigation(method, headers)) return false;
@@ -82,7 +84,23 @@ export function shouldRedirectToLogin({
   // Opened from another website (WhatsApp, email, another domain).
   if (site === "cross-site" || site === "same-site") return true;
 
-  // `none` (typed, pasted, bookmark, reload, back/forward) or no metadata.
-  // A reload of the page already showing in this browser is allowed.
+  // `none` means typed/pasted/bookmark/reload/back-forward: allow only a
+  // reload of the page already showing in this browser.
+  if (site === "none") return currentPage !== pathname;
+
+  // No Fetch Metadata (older browsers / some Android WebViews). A same-origin
+  // referrer indicates an in-app navigation and must not be forced to login.
+  if (!site) {
+    const referer = headers.get("referer");
+    if (referer && origin) {
+      try {
+        if (new URL(referer).origin === origin) return false;
+      } catch {
+        /* ignore malformed referer */
+      }
+    }
+    return currentPage !== pathname;
+  }
+
   return currentPage !== pathname;
 }

@@ -85,18 +85,25 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
       const attempt = typeof rpcAttempt === "number" ? rpcAttempt : nextAttempt;
 
       let mainOut = mainFile;
+      let mainOriginalSize = mainFile.size;
+      let mainCompressionStatus: "compressed" | "skipped" | "failed" | "not_applicable" = "not_applicable";
       if (mode === "video" && needsVideoProcessing(mainFile)) {
-        setProgress({ label: "ضغط الفيديو...", pct: 0, handle: null });
+        setProgress({ label: "جارٍ ضغط الفيديو...", pct: 0, handle: null });
         const onC: (p: CompressProgress) => void = (p) => setProgress((prev) => (prev ? { ...prev, pct: p.pct } : prev));
-        mainOut = (await compressVideoFile(mainFile, onC)).file;
+        const res = await compressVideoFile(mainFile, onC);
+        mainOut = res.file;
+        mainOriginalSize = res.originalSize;
+        mainCompressionStatus = res.status;
         setProgress(null);
         if (mainOut.size > PLATFORM_MAX_BYTES) {
-          setLocalError("تعذر ضغط الفيديو إلى الحجم المسموح. جرّب تسجيله مرة أخرى بجودة أقل.");
+          setLocalError("حجم الفيديو أكبر من الحد المسموح (2GB). جرّب فيديو أقصر أو بجودة أقل.");
           return;
         }
+      } else if (mode === "video") {
+        mainCompressionStatus = "skipped";
       }
 
-      setProgress({ label: "ضغط الصور...", pct: 0, handle: null });
+      setProgress({ label: "جارٍ ضغط الصور...", pct: 0, handle: null });
       const compressedImages = await Promise.all(
         imageFiles.map((img) =>
           compressImageFile(img, (p) =>
@@ -106,12 +113,19 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
       );
       setProgress(null);
 
-      const mainPath = await uploadOne(mainOut, `${attempt}`, mode === "video" ? "جار رفع الفيديو..." : "جار رفع التسجيل...");
+      const mainPath = await uploadOne(mainOut, `${attempt}`, mode === "video" ? "جارٍ رفع الفيديو..." : "جارٍ رفع الصوت...");
 
-      const images: { path: string; name: string; mime: string; size: number }[] = [];
-      for (const img of compressedImages) {
-        const p = await uploadOne(img, `${attempt}/images`, "جار رفع الصور...");
-        images.push({ path: p, name: img.name, mime: img.type, size: img.size });
+      const images: { path: string; name: string; mime: string; size: number; originalSize: number; compressionStatus: "compressed" | "skipped" | "failed" }[] = [];
+      for (const res of compressedImages) {
+        const p = await uploadOne(res.file, `${attempt}/images`, "جارٍ رفع صورة...");
+        images.push({
+          path: p,
+          name: res.file.name,
+          mime: res.file.type,
+          size: res.file.size,
+          originalSize: res.originalSize,
+          compressionStatus: res.status === "not_applicable" ? "skipped" : res.status
+        });
       }
 
       const form = formRef.current;
@@ -123,6 +137,8 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
       set(mode === "video" ? "videoName" : "voiceName", mainOut.name);
       set(mode === "video" ? "videoMime" : "voiceMime", mainOut.type);
       set(mode === "video" ? "videoSize" : "voiceSize", String(mainOut.size));
+      set(mode === "video" ? "videoOriginalSize" : "voiceOriginalSize", String(mainOriginalSize));
+      set(mode === "video" ? "videoCompressionStatus" : "voiceCompressionStatus", mainCompressionStatus);
       set("imagesJson", JSON.stringify(images));
       formRef.current!.requestSubmit();
     } catch (e) {
@@ -145,10 +161,14 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
       <input type="hidden" name="videoName" />
       <input type="hidden" name="videoMime" />
       <input type="hidden" name="videoSize" />
+      <input type="hidden" name="videoOriginalSize" />
+      <input type="hidden" name="videoCompressionStatus" />
       <input type="hidden" name="voicePath" />
       <input type="hidden" name="voiceName" />
       <input type="hidden" name="voiceMime" />
       <input type="hidden" name="voiceSize" />
+      <input type="hidden" name="voiceOriginalSize" />
+      <input type="hidden" name="voiceCompressionStatus" />
       <input type="hidden" name="imagesJson" />
       <div className="flex gap-2">
         <Button type="button" variant={mode === "video" ? "default" : "outline"} size="sm" onClick={() => { setMode("video"); setMainFile(null); }}>

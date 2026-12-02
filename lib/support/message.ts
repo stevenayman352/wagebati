@@ -11,7 +11,7 @@ import type { ThreadMessage } from "@/components/conversation-thread";
  */
 
 export const SUPPORT_MESSAGE_COLUMNS =
-  "id, author_profile_id, author_kind, guest_name, kind, body, storage_path, file_name, mime_type, file_size, duration_seconds, reply_to_message_id, created_at";
+  "id, author_profile_id, author_kind, guest_name, kind, body, storage_path, file_name, mime_type, file_size, original_file_size, compression_status, duration_seconds, reply_to_message_id, created_at";
 
 export type LooseRow = Record<string, unknown>;
 
@@ -26,6 +26,8 @@ export type SupportMessageRow = {
   file_name: string | null;
   mime_type: string | null;
   file_size: number | null;
+  original_file_size: number | null;
+  compression_status: string | null;
   duration_seconds: number | null;
   reply_to_message_id: string | null;
   created_at: string;
@@ -69,6 +71,8 @@ export function toThreadMessage(row: LooseRow, mineId: string, guestId?: string)
     file_name: str(row.file_name),
     mime_type: str(row.mime_type),
     file_size: typeof row.file_size === "number" ? row.file_size : null,
+    original_file_size: typeof row.original_file_size === "number" ? row.original_file_size : null,
+    compression_status: str(row.compression_status),
     duration_seconds: typeof row.duration_seconds === "number" ? row.duration_seconds : null,
     deleted_from_storage_at: null,
     reply_to_message_id: str(row.reply_to_message_id),

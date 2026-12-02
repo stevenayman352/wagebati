@@ -1,26 +1,23 @@
 /**
- * Storage here is Supabase-backed, and the platform enforces a hard 50 MB
- * ceiling on a single object no matter what `file_size_limit` a bucket
- * reports. Measured: 50 MB uploads, 51 MB fails with
- * "The object exceeded the maximum allowed size". Bucket settings above that
- * number are decorative, so every limit in this file is derived from the real
- * platform ceiling rather than from what a bucket claims.
+ * Storage here is Supabase-backed. The project is on the Pro plan, where the
+ * project-wide per-file limit can be set well above the Free plan's 50 MB. The
+ * app currently uses 2 GB, which is enough for student videos while keeping
+ * storage use predictable; raise it here and in the dashboard together.
+ * This value must stay in sync with:
+ *   - Storage -> Settings -> Global file size limit in the dashboard
+ *   - `storage.buckets.file_size_limit` (see the video-limit migration)
+ * A bucket limit above the global limit is ignored, and the upload then fails
+ * with "The object exceeded the maximum allowed size".
  */
+export const PLATFORM_MAX_BYTES = 2 * 1024 ** 3;
 
 /**
- * No hard size ceiling for a single stored video object any more: videos are
- * transcoded in the browser to fit under `SAFE_UPLOAD_BYTES`, so the original
- * input can be any size. Kept as `Infinity` so legacy callers that compare
- * against it never reject a file. Storage still applies its own limit, but the
- * client no longer enforces one and compresses instead.
+ * Size client-side transcoding aims for. Hitting it keeps storage usage and
+ * upload time down, but it is no longer a hard gate: when a transcode cannot
+ * get under this target, the encoded file is still accepted up to the much
+ * higher configured ceiling.
  */
-export const PLATFORM_MAX_BYTES = Infinity;
-
-/**
- * Ceiling that client-side transcoding aims for. Leaves headroom under the
- * platform cap so rounding and container overhead can never tip an upload over.
- */
-export const SAFE_UPLOAD_BYTES = 44 * 1024 * 1024;
+export const SAFE_UPLOAD_BYTES = 24 * 1024 * 1024;
 
 /**
  * MIME types storage will accept on the video buckets. Anything outside this
@@ -51,7 +48,7 @@ export type AcceptableKind = "video" | "image" | "voice";
 export const MIME_LIMITS: Record<AcceptableKind, { mimes: readonly string[]; maxBytes: number }> = {
   video: {
     mimes: READABLE_VIDEO_MIMES,
-    maxBytes: Infinity
+    maxBytes: PLATFORM_MAX_BYTES
   },
   image: {
     mimes: ["image/jpeg", "image/png", "image/webp"],

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { FileText, Search } from "lucide-react";
+import { FileText, Pencil, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { TEACHER_STATUSES, STATUS_LABEL, type TeacherStatusKey } from "@/lib/assignment-status";
@@ -99,34 +99,27 @@ export function ActiveHomeworksView({
       ) : (
         <div className="grid gap-2.5">
           {visible.map((a) => (
-            <Link
-              key={a.id}
-              href={`/teacher/assignments/${a.id}`}
-              className="group rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-raise active:translate-y-0"
-            >
+            <div key={a.id} className="group rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-raise">
               <div className="flex items-start gap-3.5">
-                <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <FileText className="size-5" />
-                </span>
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  {/* Long titles wrap to a second line instead of being clipped to
-                      one: `truncate` forces whitespace-nowrap, which both hid the
-                      end of the name and fought the card's responsive width. */}
-                  <span className="block line-clamp-2 break-words text-base font-bold">
-                    {a.title}
+                <Link href={`/teacher/assignments/${a.id}`} className="flex min-w-0 flex-1 items-start gap-3.5">
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <FileText className="size-5" />
                   </span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {a.className ? `فصل ${a.className}` : "بدون صف"}
-                  </span>
-                  <span className="block text-xs text-muted-foreground">
-                    التسليم: {formatAppDate(a.due_at)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
-                    {activeCount(a)} {tab === "all" ? "طالب" : STATUS_LABEL[tab as TeacherStatusKey]}
-                  </span>
-                </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <span className="block line-clamp-2 break-words text-base font-bold">{a.title}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{a.className ? `فصل ${a.className}` : "بدون صف"}</span>
+                    <span className="block text-xs text-muted-foreground">التسليم: {formatAppDate(a.due_at)}</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
+                      {activeCount(a)} {tab === "all" ? "طالب" : STATUS_LABEL[tab as TeacherStatusKey]}
+                    </span>
+                  </div>
+                </Link>
+                <Link href={`/teacher/assignments/${a.id}/edit`} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
+                  <Pencil className="size-3.5" />
+                  تعديل
+                </Link>
               </div>
-            </Link>
+            </div>
           ))}
         </div>
       )}

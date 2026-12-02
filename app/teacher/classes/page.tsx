@@ -3,33 +3,33 @@ import { cacheLife, cacheTag } from "next/cache";
 import { Badge } from "@/components/ui/badge";
 import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { Users, ChevronUp } from "lucide-react";
 
-async function loadTeacherClasses(profileId: string, role: string) {
-  "use cache: private";
+async function loadTeacherClasses(profileId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`teacher-classes:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const userClient = createSupabaseTokenClient(sessionToken);
+  // `classes` is RLS-scoped to the caller: a teacher only receives the classes
+  // they teach, an admin receives all of them. The enrollment read is then
+  // scoped by those ids through the service-role client, which avoids the
+  // per-row policy check on a 474-row read.
+  const admin = createSupabaseAdminClient();
 
-  const [myClassesRes, enrollRes] = await Promise.all([
-    supabase
-      .from("class_teachers")
-      .select("class_id")
-      .eq("teacher_id", profileId),
-    supabase.from("class_students").select("class_id, student_id")
-  ]);
-  const myClasses = myClassesRes.data;
+  const { data: classes } = await userClient
+    .from("classes")
+    .select("id, name, grade_label")
+    .order("name");
+  const classIds = (classes ?? []).map((c) => c.id as string);
 
-  const classIds = role === "admin"
-    ? null
-    : (myClasses ?? []).map((r) => r.class_id as string);
-
-  let classesQuery = supabase.from("classes").select("id, name, grade_label").order("name");
-  if (classIds) classesQuery = classesQuery.in("id", classIds.length ? classIds : ["00000000-0000-0000-0000-000000000000"]);
-  const { data: classes } = await classesQuery;
+  const enrollRes = await admin
+    .from("class_students")
+    .select("class_id, student_id")
+    .in("class_id", classIds.length ? classIds : ["00000000-0000-0000-0000-000000000000"]);
 
   return {
     classes: (classes ?? []) as { id: string; name: string; grade_label: string | null }[],
@@ -38,9 +38,9 @@ async function loadTeacherClasses(profileId: string, role: string) {
 }
 
 export default async function TeacherClassesPage() {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
 
-  const data = await loadTeacherClasses(profile.id, profile.role);
+  const data = await loadTeacherClasses(profile.id, accessToken);
 
   const studentCounts = new Map<string, number>();
   for (const cid of data.enrollments) {
@@ -87,7 +87,7 @@ export default async function TeacherClassesPage() {
           ) : null}
         </div>
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

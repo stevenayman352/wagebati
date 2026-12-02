@@ -17,27 +17,31 @@ function invalidateStudentCaches(studentId: string) {
 
 export async function submitSubmissionAction(_: ActionState, formData: FormData): Promise<ActionState> {
   const profile = await requireRole(["student"]);
-  const parsed = submissionSchema.safeParse({
-    conversationId: formData.get("conversationId"),
-    attempt: formData.get("attempt"),
-    video: formData.get("videoPath")
-      ? {
-          path: formData.get("videoPath"),
-          name: formData.get("videoName"),
-          mime: formData.get("videoMime"),
-          size: formData.get("videoSize")
-        }
-      : null,
-    voice: formData.get("voicePath")
-      ? {
-          path: formData.get("voicePath"),
-          name: formData.get("voiceName"),
-          mime: formData.get("voiceMime"),
-          size: formData.get("voiceSize")
-        }
-      : null,
-    imagesJson: formData.get("imagesJson") || "[]"
-  });
+    const parsed = submissionSchema.safeParse({
+      conversationId: formData.get("conversationId"),
+      attempt: formData.get("attempt"),
+      video: formData.get("videoPath")
+        ? {
+            path: formData.get("videoPath"),
+            name: formData.get("videoName"),
+            mime: formData.get("videoMime"),
+            size: formData.get("videoSize"),
+            originalSize: formData.get("videoOriginalSize") || null,
+            compressionStatus: formData.get("videoCompressionStatus") || null
+          }
+        : null,
+      voice: formData.get("voicePath")
+        ? {
+            path: formData.get("voicePath"),
+            name: formData.get("voiceName"),
+            mime: formData.get("voiceMime"),
+            size: formData.get("voiceSize"),
+            originalSize: formData.get("voiceOriginalSize") || null,
+            compressionStatus: formData.get("voiceCompressionStatus") || null
+          }
+        : null,
+      imagesJson: formData.get("imagesJson") ?? "[]"
+    });
 
   if (!parsed.success) return { ok: false, message: "بيانات الحل غير صالحة: فيديو بأي صيغة أو صوت MP3." };
   if (!parsed.data.video && !parsed.data.voice) return { ok: false, message: "يجب إرسال فيديو الحل أو تسجيل صوتي." };
@@ -75,24 +79,25 @@ export async function submitSubmissionAction(_: ActionState, formData: FormData)
     ...images.map((i) => i.path)
   ].filter((p): p is string => Boolean(p));
 
-  const { data: inserted, error: insertError } = await supabase
-    .from("submissions")
-    .insert({
-      conversation_id: parsed.data.conversationId,
-      assignment_id: conversation.assignment_id,
-      student_id: profile.id,
-      attempt_number: parsed.data.attempt,
-      video_path: parsed.data.video?.path ?? null,
-      video_name: parsed.data.video?.name ?? null,
-      video_mime: parsed.data.video?.mime ?? null,
-      video_size: parsed.data.video?.size ?? null,
-      voice_path: parsed.data.voice?.path ?? null,
-      voice_name: parsed.data.voice?.name ?? null,
-      voice_mime: parsed.data.voice?.mime ?? null,
-      voice_size: parsed.data.voice?.size ?? null
-    })
-    .select("id")
-    .single();
+    const { data: inserted, error: insertError } = await supabase
+      .from("submissions")
+      .insert({
+        conversation_id: parsed.data.conversationId,
+        student_id: profile.id,
+        attempt_number: parsed.data.attempt,
+        video_path: parsed.data.video?.path ?? null,
+        video_name: parsed.data.video?.name ?? null,
+        video_mime: parsed.data.video?.mime ?? null,
+        video_size: parsed.data.video?.size ?? null,
+        video_original_file_size: parsed.data.video?.originalSize ?? parsed.data.video?.size ?? null,
+        video_compression_status: parsed.data.video?.compressionStatus ?? (parsed.data.video ? "unknown" : null),
+        voice_path: parsed.data.voice?.path ?? null,
+        voice_name: parsed.data.voice?.name ?? null,
+        voice_mime: parsed.data.voice?.mime ?? null,
+        voice_size: parsed.data.voice?.size ?? null
+      })
+      .select("id")
+      .single();
 
   if (insertError) {
     await cleanOrphans(paths);

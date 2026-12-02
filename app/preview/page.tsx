@@ -136,7 +136,7 @@ function PreviewContent() {
 
   const handleBack = useCallback(() => {
     if (window.history.length > 1) router.back();
-    else router.push("/");
+    else router.replace("/");
   }, [router]);
 
   const handleDownload = useCallback(() => {

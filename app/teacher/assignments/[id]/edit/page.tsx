@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { cacheLife, cacheTag } from "next/cache";
 import { ActionForm } from "@/components/action-form";
 import { DueDateInputs } from "@/components/due-date-inputs";
+import { InstructionsWithLinks } from "@/components/instructions-with-links";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageShell } from "@/components/page-shell";
@@ -15,8 +16,8 @@ import {
   removeAttachmentAction,
   updateAssignmentAction
 } from "@/app/actions/teacher";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { FileText, Paperclip, Rocket, Trash2, Info } from "lucide-react";
 import { BackButton } from "@/components/back-button";
 import { formatAppDate } from "@/lib/dates";
@@ -41,19 +42,24 @@ type AssignmentEditorData = {
   classes: { name: string } | null;
 };
 
-async function loadAssignmentEditor(profileId: string, assignmentId: string) {
-  "use cache: private";
+async function loadAssignmentEditor(
+  profileId: string,
+  assignmentId: string,
+  sessionToken: string,
+  isAdmin: boolean
+) {
+  "use cache";
   cacheTag(`assignments:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
-  const { data: assignmentRow } = await supabase
+  let query = supabase
     .from("assignments")
     .select("id, class_id, title, instructions, due_at, max_grade, status, published_at, classes!inner(name)")
-    .eq("id", assignmentId)
-    .eq("teacher_id", profileId)
-    .single();
+    .eq("id", assignmentId);
+  if (!isAdmin) query = query.eq("teacher_id", profileId);
+  const { data: assignmentRow } = await query.single();
 
   const assignment = assignmentRow as unknown as AssignmentEditorData | null;
   if (!assignment) return null;
@@ -67,22 +73,25 @@ async function loadAssignmentEditor(profileId: string, assignmentId: string) {
   const rows = (attachments ?? []) as (Attachment & { storage_path: string })[];
   const signed: Record<string, string | null> = {};
   if (rows.length) {
-    await Promise.all(
-      rows.map(async (a) => {
-        const { data } = await supabase.storage.from("assignment-attachments").createSignedUrl(a.storage_path, 600);
-        signed[a.id] = data?.signedUrl ?? null;
-      })
-    );
+    // One batched signing call instead of one request per attachment.
+    const { data: signedUrls } = await supabase.storage
+      .from("assignment-attachments")
+      .createSignedUrls(
+        rows.map((a) => a.storage_path),
+        600
+      );
+    const urlByPath = new Map((signedUrls ?? []).map((u) => [u.path, u.signedUrl ?? null]));
+    for (const a of rows) signed[a.id] = urlByPath.get(a.storage_path) ?? null;
   }
 
   return { assignment, attachments: rows, signed };
 }
 
 export default async function EditAssignmentPage({ params }: { params: Promise<{ id: string }> }) {
-  const profile = await requireRole(["teacher", "admin"]);
+  const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { id } = await params;
 
-  const loaded = await loadAssignmentEditor(profile.id, id);
+  const loaded = await loadAssignmentEditor(profile.id, id, accessToken, profile.role === "admin");
   if (!loaded) notFound();
 
   const assignment = loaded.assignment;
@@ -111,43 +120,34 @@ export default async function EditAssignmentPage({ params }: { params: Promise<{
           </div>
         </header>
 
-        {published ? (
-          <div className="mb-6 flex items-start gap-3 rounded-[var(--radius-lg)] border border-success/25 bg-success/8 p-4">
-            <Info className="mt-0.5 size-4 shrink-0 text-success" />
-            <div className="text-sm">
-              <p className="font-semibold">منشور منذ {formatAppDate(assignment.published_at)}</p>
-              <p className="mt-1 text-muted-foreground">الواجب منشور وقيمته مثبتة، لا يمكن تعديله. لإنهاء الاستلام استخدم صفحة الواجب.</p>
+        <section className="mb-6 rounded-[var(--radius-lg)] border border-border/70 bg-card p-5 shadow-card">
+          <h2 className="mb-1 text-[var(--text-h3)] font-bold">{published ? "تعديل الواجب النشط" : "تعديل المسودة"}</h2>
+          <p className="mb-4 text-sm text-muted-foreground">
+            {published
+              ? "يمكنك تعديل الاسم والتفاصيل وموعد التسليم. الدرجة العظمى والصف معروضان فقط ولا يمكن تعديلهما بعد النشر."
+              : "التعديلات متاحة قبل النشر فقط، وبعد النشر تُفتح المحادثات للطلاب."}
+          </p>
+          <ActionForm action={updateAssignmentAction} className="grid gap-4 md:grid-cols-2" submitLabel="حفظ التعديلات">
+            <input type="hidden" name="assignmentId" value={id} />
+            <div className="grid gap-1.5">
+              <Label htmlFor="title">عنوان الواجب</Label>
+              <Input id="title" name="title" defaultValue={assignment.title ?? ""} required />
             </div>
-          </div>
-        ) : null}
-
-        {!published ? (
-          <section className="mb-6 rounded-[var(--radius-lg)] border border-border/70 bg-card p-5 shadow-card">
-            <h2 className="mb-1 text-[var(--text-h3)] font-bold">تعديل المسودة</h2>
-            <p className="mb-4 text-sm text-muted-foreground">التعديلات متاحة قبل النشر فقط، وبعد النشر تُفتح المحادثات للطلاب.</p>
-            <ActionForm action={updateAssignmentAction} className="grid gap-4 md:grid-cols-2" submitLabel="حفظ التعديلات">
-              <input type="hidden" name="assignmentId" value={id} />
-              <div className="grid gap-1.5">
-                <Label htmlFor="title">عنوان الواجب</Label>
-                <Input id="title" name="title" defaultValue={assignment.title ?? ""} required />
-              </div>
-              <div className="grid gap-1.5 md:col-span-2">
-                <Label htmlFor="instructions">التعليمات</Label>
-                <textarea
-                  id="instructions"
-                  name="instructions"
-                  className="min-h-24 rounded-lg border border-border bg-background p-2.5 text-sm"
-                  defaultValue={assignment.instructions ?? ""}
-                />
-              </div>
-              <DueDateInputs initialDueAt={assignment.due_at} />
-              <div className="grid gap-1.5">
-                <Label htmlFor="maxGrade">الدرجة العظمى</Label>
-                <Input id="maxGrade" name="maxGrade" type="number" min="0.5" max="1000" step="0.5" defaultValue={assignment.max_grade} required />
-              </div>
-            </ActionForm>
-          </section>
-        ) : null}
+            <InstructionsWithLinks defaultValue={assignment.instructions ?? ""} />
+            <DueDateInputs initialDueAt={assignment.due_at} />
+            <div className="grid gap-1.5">
+              <Label htmlFor="maxGrade">الدرجة العظمى</Label>
+              <Input id="maxGrade" name="maxGrade" type="number" min="0.5" max="1000" step="0.5" defaultValue={assignment.max_grade ?? 10} required={!published} readOnly={published} disabled={published} />
+              {published ? <input type="hidden" name="maxGrade" value={assignment.max_grade ?? 10} /> : null}
+              {published ? <p className="text-xs text-muted-foreground">لا يمكن تعديل الدرجة العظمى بعد النشر.</p> : null}
+            </div>
+            <div className="grid gap-1.5 md:col-span-2">
+              <Label>الصف</Label>
+              <Input value={assignment.classes?.name ?? ""} readOnly disabled />
+              {published ? <p className="text-xs text-muted-foreground">تغيير الصف بعد النشر غير مدعوم حاليًا لأنه مرتبط بمحادثات الطلاب ودرجاتهم.</p> : null}
+            </div>
+          </ActionForm>
+        </section>
 
         <section className="mb-6 rounded-[var(--radius-lg)] border border-border/70 bg-card p-5 shadow-card">
           <h2 className="mb-1 flex items-center gap-2 text-[var(--text-h3)] font-bold">
@@ -199,7 +199,7 @@ export default async function EditAssignmentPage({ params }: { params: Promise<{
           </div>
         ) : null}
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

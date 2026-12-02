@@ -14,6 +14,8 @@ import {
   uuidFormSchema
 } from "@/lib/validators";
 import type { ActionState } from "@/lib/types";
+import { sanitizeActionErrorMessage } from "@/lib/action-error";
+import { logActivity } from "@/lib/activity-log-server";
 
 function invalidateTeacherCache(userId: string) {
   updateTag(`teacher-dashboard:${userId}`);
@@ -31,7 +33,7 @@ function invalidateStudentDashboard(studentId: string) {
  * Called by the dashboard class tiles when a homework deadline passes.
  *
  * Nothing happens on the server at the deadline, and the dashboard loader is
- * cached (`use cache: private` + `cacheLife`), so a plain router.refresh() can
+ * cached (`use cache` + `cacheLife`), so a plain router.refresh() can
  * keep serving "still active" data. Expiring the tag makes the follow-up
  * refresh read the truth, which drops the homework from the active list and
  * returns its class tile to white.
@@ -55,21 +57,33 @@ export async function createAssignmentAction(_: ActionState, formData: FormData)
   if (!parsed.success) return { ok: false, message: "تحقق من بيانات الواجب." };
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("assignments").insert({
-    class_id: parsed.data.classId,
-    teacher_id: profile.id,
-    title: parsed.data.title,
-    instructions: parsed.data.instructions,
-    due_at: parsed.data.dueAt,
-    max_grade: parsed.data.maxGrade,
-    status: "published",
-    published_at: new Date().toISOString(),
-    created_by: profile.id
-  });
+  const { data: created, error } = await supabase
+    .from("assignments")
+    .insert({
+      class_id: parsed.data.classId,
+      teacher_id: profile.id,
+      title: parsed.data.title,
+      instructions: parsed.data.instructions,
+      due_at: parsed.data.dueAt,
+      max_grade: parsed.data.maxGrade,
+      status: "published",
+      published_at: new Date().toISOString(),
+      created_by: profile.id
+    })
+    .select("id, title")
+    .single();
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.createAssignment", error, "تعذر نشر الواجب.") };
   invalidateTeacherCache(profile.id);
   revalidatePath("/teacher");
+  await logActivity(profile, {
+    action: "homework.create",
+    entityType: "assignment",
+    entityId: String(created?.id ?? ""),
+    entityLabel: parsed.data.title,
+    description: `تم إنشاء واجب: ${parsed.data.title}`,
+    metadata: { classId: parsed.data.classId, title: parsed.data.title, dueAt: parsed.data.dueAt, maxGrade: parsed.data.maxGrade }
+  });
   return { ok: true, message: "تم نشر الواجب." };
 }
 
@@ -86,19 +100,49 @@ export async function updateAssignmentAction(_: ActionState, formData: FormData)
   if (!parsed.success) return { ok: false, message: "تحقق من بيانات الواجب." };
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase
+  const { data: existing, error: existingError } = await supabase
     .from("assignments")
-    .update({
-      title: parsed.data.title,
-      instructions: parsed.data.instructions,
-      due_at: parsed.data.dueAt,
-      max_grade: parsed.data.maxGrade
-    })
-    .eq("id", parsed.data.assignmentId);
+    .select("id, status, max_grade, title, instructions, due_at")
+    .eq("id", parsed.data.assignmentId)
+    .single();
+  if (existingError || !existing) return { ok: false, message: "الواجب غير موجود." };
 
-  if (error) return { ok: false, message: error.message };
+  const published = existing.status === "published";
+  if (published && Number(parsed.data.maxGrade) !== Number(existing.max_grade)) {
+    return { ok: false, message: "لا يمكن تعديل الدرجة العظمى بعد نشر الواجب." };
+  }
+
+  const updatePayload = published
+    ? {
+        title: parsed.data.title,
+        instructions: parsed.data.instructions,
+        due_at: parsed.data.dueAt
+      }
+    : {
+        title: parsed.data.title,
+        instructions: parsed.data.instructions,
+        due_at: parsed.data.dueAt,
+        max_grade: parsed.data.maxGrade
+      };
+
+  const { error } = await supabase.from("assignments").update(updatePayload).eq("id", parsed.data.assignmentId);
+
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.updateAssignment", error, "تعذر حفظ التعديلات.") };
   invalidateTeacherCache(profile.id);
   revalidatePath("/teacher");
+  revalidatePath(`/teacher/assignments/${parsed.data.assignmentId}`);
+  revalidatePath(`/teacher/assignments/${parsed.data.assignmentId}/edit`);
+  await logActivity(profile, {
+    action: "homework.update",
+    entityType: "assignment",
+    entityId: parsed.data.assignmentId,
+    entityLabel: parsed.data.title,
+    description: `تم تعديل الواجب: ${parsed.data.title}`,
+    metadata: {
+      before: { title: existing.title, instructions: existing.instructions, dueAt: existing.due_at, maxGrade: existing.max_grade },
+      after: { title: parsed.data.title, instructions: parsed.data.instructions, dueAt: parsed.data.dueAt, maxGrade: parsed.data.maxGrade }
+    }
+  });
   return { ok: true, message: "تم حفظ التعديلات." };
 }
 
@@ -108,11 +152,12 @@ export async function publishAssignmentAction(formData: FormData) {
   if (!parsed.success) redirect("/teacher?error=invalid");
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase
+  let query = supabase
     .from("assignments")
     .update({ status: "published", published_at: new Date().toISOString() })
-    .eq("id", parsed.data.id)
-    .eq("teacher_id", profile.id);
+    .eq("id", parsed.data.id);
+  if (profile.role !== "admin") query = query.eq("teacher_id", profile.id);
+  const { error } = await query;
 
   if (error) redirect("/teacher?error=publish_failed");
   invalidateTeacherCache(profile.id);
@@ -126,6 +171,16 @@ export async function deleteAssignmentAction(formData: FormData) {
   if (!parsed.success) redirect("/teacher?error=invalid");
 
   const admin = createSupabaseAdminClient();
+  if (profile.role !== "admin") {
+    const { data: owned } = await admin
+      .from("assignments")
+      .select("id")
+      .eq("id", parsed.data.id)
+      .eq("teacher_id", profile.id)
+      .maybeSingle();
+    if (!owned) redirect("/teacher?error=delete_failed");
+  }
+
   const { data: attachments } = await admin
     .from("assignment_attachments")
     .select("storage_path")
@@ -136,11 +191,9 @@ export async function deleteAssignmentAction(formData: FormData) {
   }
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase
-    .from("assignments")
-    .delete()
-    .eq("id", parsed.data.id)
-    .eq("teacher_id", profile.id);
+  let query = supabase.from("assignments").delete().eq("id", parsed.data.id);
+  if (profile.role !== "admin") query = query.eq("teacher_id", profile.id);
+  const { error } = await query;
 
   if (error) redirect("/teacher?error=delete_failed");
   invalidateTeacherCache(profile.id);
@@ -170,7 +223,7 @@ export async function addAttachmentAction(_: ActionState, formData: FormData): P
     file_size: parsed.data.fileSize
   });
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.addAttachment", error, "تعذر إرفاق الصورة.") };
   invalidateTeacherCache(profile.id);
   revalidatePath("/teacher");
   return { ok: true, message: "تم إرفاق الصورة." };
@@ -181,18 +234,19 @@ export async function removeAttachmentAction(formData: FormData) {
   const parsed = uuidFormSchema.safeParse({ id: formData.get("attachmentId") });
   if (!parsed.success) redirect("/teacher?error=invalid");
 
-  const admin = createSupabaseAdminClient();
-  const { data: attachment } = await admin
+  const supabase = await createSupabaseServerClient();
+  const { data: deleted, error } = await supabase
     .from("assignment_attachments")
-    .select("assignment_id, storage_path")
+    .delete()
     .eq("id", parsed.data.id)
-    .single();
+    .select("storage_path")
+    .maybeSingle();
 
-  if (attachment) {
-    await admin.storage.from("assignment-attachments").remove([attachment.storage_path]);
-    const supabase = await createSupabaseServerClient();
-    const { error } = await supabase.from("assignment_attachments").delete().eq("id", parsed.data.id);
-    if (error) redirect("/teacher?error=remove_failed");
+  if (error) redirect("/teacher?error=remove_failed");
+
+  if (deleted?.storage_path) {
+    const admin = createSupabaseAdminClient();
+    await admin.storage.from("assignment-attachments").remove([deleted.storage_path]);
   }
 
   invalidateTeacherCache(profile.id);
@@ -215,12 +269,15 @@ export async function saveGradeAction(_: ActionState, formData: FormData): Promi
   if (!conversation) return { ok: false, message: "المحادثة غير موجودة." };
 
   const assignmentEmbed = conversation.assignment as unknown as
-    | { max_grade?: number }
-    | { max_grade?: number }[]
+    | { title?: string; max_grade?: number }
+    | { title?: string; max_grade?: number }[]
     | null;
   const maxGradeFromDb = Array.isArray(assignmentEmbed)
     ? assignmentEmbed[0]?.max_grade
     : assignmentEmbed?.max_grade;
+  const assignmentTitle = Array.isArray(assignmentEmbed)
+    ? assignmentEmbed[0]?.title
+    : assignmentEmbed?.title;
 
   const parsed = gradeSchema.safeParse({
     conversationId,
@@ -237,6 +294,7 @@ export async function saveGradeAction(_: ActionState, formData: FormData): Promi
     };
   }
 
+  const { data: prevGrade } = await supabase.from("grades").select("grade, comment").eq("conversation_id", parsed.data.conversationId).maybeSingle();
   const { error } = await supabase.from("grades").upsert(
     {
       conversation_id: parsed.data.conversationId,
@@ -249,7 +307,7 @@ export async function saveGradeAction(_: ActionState, formData: FormData): Promi
     { onConflict: "conversation_id" }
   );
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.saveGrade", error, "تعذر حفظ الدرجة.") };
 
   await supabase.from("conversations").update({ needs_revision: false }).eq("id", parsed.data.conversationId);
 
@@ -257,6 +315,14 @@ export async function saveGradeAction(_: ActionState, formData: FormData): Promi
   invalidateStudentDashboard(conversation.student_id as string);
   revalidatePath("/teacher");
   revalidatePath("/student", "layout");
+  await logActivity(profile, {
+    action: "grade.save",
+    entityType: "grade",
+    entityId: parsed.data.conversationId,
+    entityLabel: assignmentTitle ?? parsed.data.conversationId,
+    description: `تم حفظ درجة: ${parsed.data.grade}`,
+    metadata: { conversationId: parsed.data.conversationId, assignmentId: conversation.assignment_id, studentId: conversation.student_id, previousGrade: prevGrade?.grade ?? null, grade: parsed.data.grade }
+  });
   return { ok: true, message: "تم حفظ الدرجة." };
 }
 
@@ -278,7 +344,7 @@ export async function reopenConversationAction(_: ActionState, formData: FormDat
     .update({ status: "active", closed_at: null, closed_by: null, needs_revision: false })
     .eq("id", parsed.data.id);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.reopenConversation", error, "تعذر إعادة فتح المحادثة.") };
 
   invalidateTeacherCache(profile.id);
   invalidateStudentDashboard(conversation.student_id as string);
@@ -301,12 +367,15 @@ export async function gradeConversationAction(_: ActionState, formData: FormData
   if (!conversation) return { ok: false, message: "المحادثة غير موجودة." };
 
   const assignmentEmbed = conversation.assignment as unknown as
-    | { max_grade?: number }
-    | { max_grade?: number }[]
+    | { title?: string; max_grade?: number }
+    | { title?: string; max_grade?: number }[]
     | null;
   const maxGradeFromDb = Array.isArray(assignmentEmbed)
     ? assignmentEmbed[0]?.max_grade
     : assignmentEmbed?.max_grade;
+  const assignmentTitle = Array.isArray(assignmentEmbed)
+    ? assignmentEmbed[0]?.title
+    : assignmentEmbed?.title;
 
   const parsed = gradeSchema.safeParse({
     conversationId,
@@ -323,6 +392,7 @@ export async function gradeConversationAction(_: ActionState, formData: FormData
     };
   }
 
+  const { data: prevGrade } = await supabase.from("grades").select("grade, comment").eq("conversation_id", parsed.data.conversationId).maybeSingle();
   const { error } = await supabase.from("grades").upsert(
     {
       conversation_id: parsed.data.conversationId,
@@ -335,13 +405,21 @@ export async function gradeConversationAction(_: ActionState, formData: FormData
     { onConflict: "conversation_id" }
   );
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.gradeConversation", error, "تعذر حفظ الدرجة.") };
 
   await supabase.from("conversations").update({ needs_revision: false }).eq("id", parsed.data.conversationId);
 
   invalidateTeacherCache(profile.id);
   invalidateStudentDashboard(conversation.student_id as string);
   revalidatePath("/teacher");
+  await logActivity(profile, {
+    action: "grade.save",
+    entityType: "grade",
+    entityId: parsed.data.conversationId,
+    entityLabel: assignmentTitle ?? parsed.data.conversationId,
+    description: `تم حفظ درجة: ${parsed.data.grade}`,
+    metadata: { conversationId: parsed.data.conversationId, assignmentId: conversation.assignment_id, studentId: conversation.student_id, previousGrade: prevGrade?.grade ?? null, grade: parsed.data.grade, note: parsed.data.note }
+  });
   return { ok: true, message: "تم حفظ الدرجة." };
 }
 
@@ -359,7 +437,7 @@ export async function requestRevisionAction(_: ActionState, formData: FormData):
   if (!conversation) return { ok: false, message: "المحادثة غير موجودة." };
 
   const { error } = await supabase.from("conversations").update({ needs_revision: true }).eq("id", parsed.data.id);
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.requestRevision", error, "تعذر طلب المراجعة.") };
 
   invalidateTeacherCache(profile.id);
   revalidatePath("/teacher");
@@ -384,7 +462,7 @@ export async function closeConversationAction(_: ActionState, formData: FormData
     .update({ status: "closed", closed_at: new Date().toISOString(), closed_by: profile.id, needs_revision: false })
     .eq("id", parsed.data.id);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.closeConversation", error, "تعذر إنهاء المحادثة.") };
 
   invalidateTeacherCache(profile.id);
   invalidateStudentDashboard(conversation.student_id as string);
@@ -540,8 +618,15 @@ export async function forceCloseOverdueAction(_: ActionState): Promise<ActionSta
   const admin = createSupabaseAdminClient();
   const { data, error } = await admin.rpc("close_overdue_conversations");
 
-  if (error) return { ok: false, message: `فشل إغلاق الواجبات المتأخرة: ${error.message}` };
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("teacher.forceCloseOverdue", error, "فشل إغلاق الواجبات المتأخرة.") };
 
   invalidateTeacherCache(profile.id);
+  await logActivity(profile, {
+    action: "homework.force_close",
+    entityType: "assignment",
+    entityLabel: "واجبات متأخرة",
+    description: `تم إغلاق ${data ?? 0} محادثة متأخرة`,
+    metadata: { closedCount: data ?? 0 }
+  });
   return { ok: true, message: `تم إغلاق ${data ?? 0} محادثة متأخرة بنجاح.` };
 }

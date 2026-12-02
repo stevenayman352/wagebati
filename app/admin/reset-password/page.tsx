@@ -5,20 +5,20 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { resetPasswordAction, updateCodeAction } from "@/app/actions/admin";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { cacheLife, cacheTag } from "next/cache";
 import { RefreshCw, KeyRound } from "lucide-react";
 import { UserCodeLookup } from "@/components/admin/UserCodeLookup";
 
 type UserRow = { id: string; full_name: string; code: string; role: string };
 
-async function loadAdminResetPassword(profileId: string) {
-  "use cache: private";
+async function loadAdminResetPassword(profileId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`accounts:${profileId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [usersRes] = await Promise.all([
     supabase
@@ -33,9 +33,9 @@ async function loadAdminResetPassword(profileId: string) {
 }
 
 export default async function AdminResetPasswordPage() {
-  const profile = await requireRole(["admin"]);
+  const { profile, accessToken } = await requireSession(["admin"]);
 
-  const data = await loadAdminResetPassword(profile.id);
+  const data = await loadAdminResetPassword(profile.id, accessToken);
   const userOptions = data.users;
   const studentOptions = userOptions.filter((u) => u.role === "student");
 

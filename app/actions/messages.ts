@@ -5,6 +5,7 @@ import { getCurrentProfile } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { messageSchema, uuidFormSchema } from "@/lib/validators";
 import { PLATFORM_MAX_BYTES, UPLOADABLE_VIDEO_MIMES } from "@/lib/file-rules";
+import { sanitizeActionErrorMessage } from "@/lib/action-error";
 import type { ActionState } from "@/lib/types";
 
 type AccessContext =
@@ -71,7 +72,14 @@ export async function sendTextMessageAction(state: ActionState, formData: FormDa
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });
 
-  if (error) return { ok: false, message: error.message.includes("can_post_message") ? "المحادثة مغلقة." : error.message };
+  if (error) {
+    return {
+      ok: false,
+      message: error.message.includes("can_post_message")
+        ? "المحادثة مغلقة."
+        : sanitizeActionErrorMessage("messages.sendText", error, "تعذر إرسال الرسالة.")
+    };
+  }
   invalidateUserCaches(ctx.profile.id);
   return { ok: true, message: "" };
 }
@@ -105,10 +113,19 @@ export async function sendImageMessageAction(state: ActionState, formData: FormD
     file_name: parsed.data.fileName,
     mime_type: parsed.data.mimeType,
     file_size: parsed.data.fileSize,
+    original_file_size: parsed.data.originalFileSize ?? parsed.data.fileSize ?? null,
+    compression_status: parsed.data.compressionStatus ?? "unknown",
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });
 
-  if (error) return { ok: false, message: error.message.includes("can_post_message") ? "المحادثة مغلقة." : error.message };
+  if (error) {
+    return {
+      ok: false,
+      message: error.message.includes("can_post_message")
+        ? "المحادثة مغلقة."
+        : sanitizeActionErrorMessage("messages.sendImage", error, "تعذر إرسال الصورة.")
+    };
+  }
   invalidateUserCaches(ctx.profile.id);
   revalidatePath("/teacher");
   return { ok: true, message: "" };
@@ -146,10 +163,19 @@ export async function sendVideoMessageAction(state: ActionState, formData: FormD
     file_name: parsed.data.fileName,
     mime_type: parsed.data.mimeType,
     file_size: parsed.data.fileSize,
+    original_file_size: parsed.data.originalFileSize ?? parsed.data.fileSize ?? null,
+    compression_status: parsed.data.compressionStatus ?? "unknown",
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });
 
-  if (error) return { ok: false, message: error.message.includes("can_post_message") ? "المحادثة مغلقة." : error.message };
+  if (error) {
+    return {
+      ok: false,
+      message: error.message.includes("can_post_message")
+        ? "المحادثة مغلقة."
+        : sanitizeActionErrorMessage("messages.sendVideo", error, "تعذر إرسال الفيديو.")
+    };
+  }
   invalidateUserCaches(ctx.profile.id);
   revalidatePath("/teacher");
   return { ok: true, message: "" };
@@ -186,13 +212,51 @@ export async function sendVoiceMessageAction(state: ActionState, formData: FormD
     file_name: parsed.data.fileName,
     mime_type: parsed.data.mimeType,
     file_size: parsed.data.fileSize,
+    original_file_size: parsed.data.originalFileSize ?? parsed.data.fileSize ?? null,
+    compression_status: "not_applicable",
     duration_seconds: parsed.data.durationSeconds,
     reply_to_message_id: parsed.data.replyToMessageId ?? null
   });
 
-  if (error) return { ok: false, message: error.message.includes("can_post_message") ? "المحادثة مغلقة." : error.message };
+  if (error) {
+    return {
+      ok: false,
+      message: error.message.includes("can_post_message")
+        ? "المحادثة مغلقة."
+        : sanitizeActionErrorMessage("messages.sendVoice", error, "تعذر إرسال التسجيل الصوتي.")
+    };
+  }
   invalidateUserCaches(ctx.profile.id);
   revalidatePath("/teacher");
+  return { ok: true, message: "" };
+}
+
+export async function deleteMessageAction(_: ActionState, formData: FormData): Promise<ActionState> {
+  const profile = await getCurrentProfile();
+  if (!profile) return { ok: false, message: "غير مصرح." };
+  const parsed = uuidFormSchema.safeParse({ id: formData.get("messageId") });
+  if (!parsed.success) return { ok: false, message: "رسالة غير صالحة." };
+
+  const supabase = await createSupabaseServerClient();
+  const { data: message, error: msgError } = await supabase
+    .from("messages")
+    .select("id, conversation_id, sender_id, deleted_at")
+    .eq("id", parsed.data.id)
+    .maybeSingle();
+  if (msgError || !message) return { ok: false, message: "الرسالة غير موجودة." };
+  if (message.sender_id !== profile.id) return { ok: false, message: "يمكنك حذف رسائلك فقط." };
+  if (message.deleted_at) return { ok: true, message: "" };
+
+  const { error } = await supabase
+    .from("messages")
+    .update({ deleted_at: new Date().toISOString(), deleted_by: profile.id, body: "", storage_path: null, file_name: null, mime_type: null, file_size: null, duration_seconds: null })
+    .eq("id", parsed.data.id)
+    .eq("sender_id", profile.id);
+  if (error) return { ok: false, message: sanitizeActionErrorMessage("messages.delete", error, "تعذر حذف الرسالة.") };
+
+  invalidateUserCaches(profile.id);
+  revalidatePath("/teacher");
+  revalidatePath("/student");
   return { ok: true, message: "" };
 }
 

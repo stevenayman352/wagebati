@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useEffect, useCallback } from "react";
+import { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import {
 import { deleteAccountAction, toggleActiveAction, bulkDeleteAccountsAction } from "@/app/actions/admin";
 import { verifyAdminPasswordAction } from "@/app/actions/auth";
 import { TransferStudentsDialog } from "@/components/transfer-students-dialog";
+import { TeacherClassesDialog } from "@/components/teacher-classes-dialog";
 import type { TransferClass } from "@/lib/transfer";
 import { Label } from "@/components/ui/label";
 import { Search, Download, Trash2, School, KeyRound, Eye, EyeOff, Copy, Check, CheckSquare, Square, Loader2, AlertCircle } from "lucide-react";
@@ -39,6 +40,7 @@ export type AccountRow = {
   initial_password: string | null;
   created_at: string;
   classes: string[];
+  classIds: string[];
 };
 
 export function AccountsFilter({
@@ -82,34 +84,67 @@ export function AccountsFilter({
     );
   }, [rows, query]);
 
-  const handleSelectionToggle = useCallback((id: string, e?: React.MouseEvent | React.TouchEvent) => {
-    if (e) {
-      const isCtrl = (e as React.MouseEvent).ctrlKey || (e as React.MouseEvent).metaKey;
-      const isLongPress = (e as React.TouchEvent).type === "touchstart";
-      
-      if (!selectionMode) {
-        // Only enter selection mode on Ctrl+Click or long press
-        if (!isCtrl && !isLongPress) return;
-        e.preventDefault();
-        setSelectionMode(true);
-      }
-    }
-    // In selection mode, normal click toggles
+  const longPressTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const longPressFired = useRef<Record<string, boolean>>({});
+
+  const enterSelectionWith = useCallback((id: string) => {
+    setSelectionMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }, [selectionMode]);
+  }, []);
 
-  const handleLongPress = useCallback((id: string, e: React.TouchEvent) => {
-    const timer = setTimeout(() => {
-      e.preventDefault();
-      handleSelectionToggle(id, e);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [handleSelectionToggle]);
+  const handleCardClick = useCallback((id: string, e: React.MouseEvent) => {
+    if (longPressFired.current[id]) {
+      longPressFired.current[id] = false;
+      return;
+    }
+    const isCtrl = e.ctrlKey || e.metaKey;
+    if (!selectionMode) {
+      if (isCtrl) {
+        e.preventDefault();
+        enterSelectionWith(id);
+      }
+      return;
+    }
+    toggleSelected(id);
+  }, [selectionMode, enterSelectionWith, toggleSelected]);
+
+  const startLongPress = useCallback((id: string, target?: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    if (el?.closest?.("button, a, input, select, textarea, [role='button']")) return;
+    longPressFired.current[id] = false;
+    if (longPressTimers.current[id]) clearTimeout(longPressTimers.current[id]);
+    longPressTimers.current[id] = setTimeout(() => {
+      longPressFired.current[id] = true;
+      enterSelectionWith(id);
+    }, 450);
+  }, [enterSelectionWith]);
+
+  const cancelLongPress = useCallback((id: string) => {
+    const t = longPressTimers.current[id];
+    if (t) {
+      clearTimeout(t);
+      delete longPressTimers.current[id];
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      Object.values(longPressTimers.current).forEach(clearTimeout);
+    };
+  }, []);
 
   const handleSelectAll = () => {
     if (selectedIds.size === filtered.length) {
@@ -225,55 +260,59 @@ export function AccountsFilter({
 
   const renderAccountCard = (u: AccountRow) => {
     const isSelected = selectedIds.has(u.id);
-    const cardClassName = `rounded-xl border border-border/70 p-3 transition-all duration-200 ${
+    const cardClassName = `select-none rounded-xl border border-border/70 p-3 transition-all duration-200 ${
       selectionMode
         ? isSelected
-          ? "ring-2 ring-blue-500 bg-blue-50/50 shadow-lg"
-          : "opacity-60 hover:opacity-100"
+          ? "bg-primary/5 shadow-md ring-2 ring-primary"
+          : "opacity-75 hover:opacity-100"
         : ""
-    }`;
+    } ${selectionMode ? "cursor-pointer" : "cursor-default"}`;
 
     return (
       <div
         key={u.id}
         className={cardClassName}
-        onClick={(e) => handleSelectionToggle(u.id, e)}
-        onTouchStart={(e) => handleLongPress(u.id, e)}
-        style={{ cursor: "pointer" }}
+        onClick={(e) => handleCardClick(u.id, e)}
+        onTouchStart={(e) => startLongPress(u.id, e.target)}
+        onTouchEnd={() => cancelLongPress(u.id)}
+        onTouchMove={() => cancelLongPress(u.id)}
+        onTouchCancel={() => cancelLongPress(u.id)}
+        onMouseDown={(e) => { if (e.button === 0) startLongPress(u.id, e.target); }}
+        onMouseUp={() => cancelLongPress(u.id)}
+        onMouseLeave={() => cancelLongPress(u.id)}
+        onContextMenu={(e) => { if (selectionMode) e.preventDefault(); }}
       >
         {selectionMode && (
           <div className="mb-2 flex justify-end">
             <span
-              className="flex size-6 items-center justify-center rounded-full border-2 bg-background transition-colors"
-              style={{
-                borderColor: isSelected ? "transparent" : "currentColor",
-                backgroundColor: isSelected ? "var(--blue-500)" : "transparent",
-              }}
+              className={`flex size-6 items-center justify-center rounded-full border-2 transition-colors ${
+                isSelected ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40 bg-background"
+              }`}
             >
-              {isSelected && <Check className="size-4 text-white" />}
+              {isSelected && <Check className="size-4" />}
             </span>
           </div>
         )}
-        
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary">
             {u.full_name?.charAt(0) ?? "؟"}
           </span>
-          <span className="font-semibold">{u.full_name}</span>
+          <span className="min-w-0 flex-1 break-words font-semibold">{u.full_name}</span>
           <Badge variant={roleColor(u.role)}>{roleLabel(u.role)}</Badge>
           {u.must_change_password ? <Badge variant="warning">يجب تغيير كلمة المرور</Badge> : null}
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
-          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <KeyRound className="size-3.5" />
+        <div className="mt-2 grid gap-1.5 text-sm sm:flex sm:flex-wrap sm:items-center sm:gap-x-5 sm:gap-y-1.5">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <KeyRound className="size-3.5 shrink-0" />
             <span className="font-medium text-foreground" dir="ltr">{u.code}</span>
           </span>
           {u.role !== "admin" ? (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
               <School className="size-3.5 shrink-0" />
               {u.classes.length > 0 ? (
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 break-words">
                   {u.classes.map((c, i) => (
                     <span key={c}>
                       {i > 0 ? "، " : ""}
@@ -361,6 +400,14 @@ export function AccountsFilter({
               </Button>
             </>
           ) : null}
+          {!selectionMode && u.role === "teacher" ? (
+            <TeacherClassesDialog
+              teacherId={u.id}
+              teacherName={u.full_name}
+              classes={classes}
+              currentClassIds={u.classIds}
+            />
+          ) : null}
           {!selectionMode && (
             <Button type="button" variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => { setSingleDeletePhase("password"); setSingleShowPassword(false); setSingleDeleteVerifying(false); setToDelete(u); }}>
               <Trash2 className="size-3.5" /> حذف
@@ -389,8 +436,8 @@ export function AccountsFilter({
       ) : null}
 
       {selectionMode && (
-        <div className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-blue-50 p-3 border border-blue-200">
-          <div className="flex items-center gap-3">
+        <div className="mb-3 flex flex-col gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="ghost"
               size="sm"
@@ -400,13 +447,13 @@ export function AccountsFilter({
               {selectedIds.size === filtered.length ? <CheckSquare className="size-3.5" /> : <Square className="size-3.5" />}
               {selectedIds.size === filtered.length ? "إلغاء تحديد الكل" : "تحديد الكل"}
             </Button>
-            <span className="text-sm font-medium text-blue-700">
-              {selectedIds.size} من {filtered.length} حساب محدد
+            <span className="text-sm font-medium text-primary">
+              {selectedIds.size} من {filtered.length} محدد
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {bulkDeleteError && (
-              <span className="text-sm text-destructive flex items-center gap-1">
+              <span className="flex items-center gap-1 text-sm text-destructive">
                 <AlertCircle className="size-3.5" />
                 {bulkDeleteError}
               </span>
@@ -415,7 +462,7 @@ export function AccountsFilter({
               <TransferStudentsDialog
                 classes={classes}
                 students={selectedStudentRows.map((u) => ({ id: u.id, name: u.full_name, code: u.code, currentClasses: u.classes }))}
-                triggerLabel={`نقل المحدد (${selectedStudentRows.length})`}
+                triggerLabel={`نقل (${selectedStudentRows.length})`}
                 triggerVariant="default"
               />
             ) : null}
@@ -429,12 +476,12 @@ export function AccountsFilter({
               {bulkDeletePending ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" />
-                  جارِ الحذف...
+                  جارٍ الحذف...
                 </>
               ) : (
                 <>
                   <Trash2 className="size-3.5" />
-                  حذف المحدد ({selectedIds.size})
+                  حذف ({selectedIds.size})
                 </>
               )}
             </Button>

@@ -32,16 +32,19 @@ export function DueDateInputs({ initialDueAt }: Props) {
   const dueAt = date && time ? schoolLocalToISO(date, time) : "";
 
   return (
-    <>
-      <div className="grid gap-1.5">
-        <Label htmlFor="dueDate">تاريخ التسليم</Label>
-        <Input id="dueDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="dueTime">وقت التسليم</Label>
-        <Input id="dueTime" type="time" value={time} onChange={(e) => setTime(e.target.value)} required />
+    <section className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3 md:col-span-2">
+      <p className="text-sm font-medium">اخر موعد للتسليم</p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor="dueDate">التاريخ</Label>
+          <Input id="dueDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="dueTime">الوقت</Label>
+          <Input id="dueTime" type="time" value={time} onChange={(e) => setTime(e.target.value)} required />
+        </div>
       </div>
       <input type="hidden" name="dueAt" value={dueAt} />
-    </>
+    </section>
   );
 }

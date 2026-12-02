@@ -3,10 +3,19 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { LayoutGrid, Bell, UserRound, Users, ClipboardList, BarChart3, LifeBuoy } from "lucide-react";
+import { LayoutGrid, Bell, UserRound, Users, ClipboardList, BarChart3, LifeBuoy, Shield } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type NavItem = { href: string; label: string; icon: typeof LayoutGrid };
+
+const TEACHER_ITEMS: NavItem[] = [
+  { href: "/teacher", label: "الرئيسية", icon: LayoutGrid },
+  { href: "/teacher/classes", label: "صفوفي", icon: Users },
+  { href: "/teacher/assignments", label: "الواجبات", icon: ClipboardList },
+  { href: "/teacher/statistics", label: "الإحصائيات", icon: BarChart3 },
+  { href: "/notifications", label: "الإشعارات", icon: Bell },
+  { href: "/teacher?tab=account", label: "الحساب", icon: UserRound }
+];
 
 const ROLE_ITEMS: Record<string, NavItem[]> = {
   student: [
@@ -14,17 +23,11 @@ const ROLE_ITEMS: Record<string, NavItem[]> = {
     { href: "/student/support", label: "الدعم", icon: LifeBuoy },
     { href: "/student?tab=account", label: "الحساب", icon: UserRound }
   ],
-  teacher: [
-    { href: "/teacher", label: "الرئيسية", icon: LayoutGrid },
-    { href: "/teacher/classes", label: "الفصول", icon: Users },
-    { href: "/teacher/assignments", label: "الواجبات", icon: ClipboardList },
-    { href: "/teacher/statistics", label: "الإحصائيات", icon: BarChart3 },
-    { href: "/notifications", label: "الإشعارات", icon: Bell },
-    { href: "/teacher?tab=account", label: "الحساب", icon: UserRound }
-  ]
+  teacher: TEACHER_ITEMS,
+  admin: [{ href: "/admin", label: "الإدارة", icon: Shield }, ...TEACHER_ITEMS]
 };
 
-function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher"; supportUnread?: number }) {
+function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher" | "admin"; supportUnread?: number }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const tab = searchParams.get("tab");
@@ -32,6 +35,7 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
 
   const isActive = (item: NavItem) => {
     if (item.href.includes("tab=account")) return tab === "account";
+    if (item.href === "/admin") return pathname === "/admin" || pathname.startsWith("/admin/");
     if (item.href === "/student" || item.href === "/teacher")
       return pathname === item.href && tab !== "account";
     return pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -39,19 +43,20 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
 
   return (
     <nav
-      aria-label="التنقل الرئيسي"
+      aria-label="التنقل السفلي"
       className="fixed inset-x-0 bottom-0 z-40 px-4 pb-safe"
     >
-      <div className="mx-auto flex max-w-lg items-stretch justify-around rounded-[26px] border border-border/70 bg-card/95 px-2 py-1.5 shadow-raise backdrop-blur-xl md:max-w-2xl">
+      <div className={cn("mx-auto flex w-full max-w-full items-stretch justify-around gap-0.5 overflow-hidden rounded-[26px] border border-border/70 bg-card/95 px-1 py-1.5 shadow-raise backdrop-blur-xl sm:gap-1 sm:px-2", role === "admin" ? "max-w-3xl" : "max-w-lg md:max-w-2xl")}>
         {items.map((item) => {
           const active = isActive(item);
           const Icon = item.icon;
           return (
             <Link
-              key={item.label}
+              key={`${item.href}-${item.label}`}
               href={item.href}
+              prefetch
               aria-current={active ? "page" : undefined}
-              className="group flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 px-1 transition-colors md:min-h-14 md:gap-1 md:px-1.5"
+              className="group flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 transition-colors sm:px-1 md:min-h-14 md:gap-1 md:px-1.5"
             >
               <span
                 className={cn(
@@ -82,7 +87,7 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
               </span>
               <span
                 className={cn(
-                  "text-[0.6rem] font-semibold leading-none whitespace-nowrap transition-colors duration-200 md:text-[0.68rem]",
+                  "w-full truncate px-0.5 text-center text-[0.55rem] font-semibold leading-none transition-colors duration-200 sm:text-[0.6rem] md:text-[0.68rem]",
                   active ? "text-primary" : "text-muted-foreground"
                 )}
               >
@@ -97,7 +102,7 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
 }
 
 export function AppNav({ role, supportUnread = 0 }: { role: "student" | "teacher" | "admin"; supportUnread?: number }) {
-  if (role === "admin") return null;
+  if (role !== "student" && role !== "teacher" && role !== "admin") return null;
   return (
     <Suspense fallback={null}>
       <AppNavContent role={role} supportUnread={supportUnread} />

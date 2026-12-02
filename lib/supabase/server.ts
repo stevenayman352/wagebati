@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { requireSupabaseConfig } from "@/lib/supabase/config";
 
@@ -29,6 +30,31 @@ export async function createSupabaseServerClient() {
           }
         }
       }
+    }
+  );
+}
+
+/**
+ * A cookie-free Supabase client bound to one user's access token.
+ *
+ * `createSupabaseServerClient()` reads `cookies()`, and a `use cache` scope is
+ * not allowed to touch request APIs — so a cached loader cannot use it. Handing
+ * the loader the caller's own access token instead keeps every row level
+ * security policy in force: `auth.uid()` still resolves to the signed-in user,
+ * so `is_teacher_for_class`, `can_access_conversation` and friends behave
+ * exactly as they do for the cookie-bound client. The only difference is that
+ * the client no longer carries the session cookies, because the caller already
+ * holds the token it needs.
+ */
+export function createSupabaseTokenClient(accessToken: string) {
+  requireSupabaseConfig();
+
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      global: { headers: { Authorization: `Bearer ${accessToken}` } },
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
     }
   );
 }

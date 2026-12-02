@@ -6,6 +6,10 @@ export type ImportIssue = {
   row: number;
   column: ImportColumn | "file";
   message: string;
+  /** Name in the uploaded row (filled by the preview/commit actions). */
+  name?: string;
+  /** Code in the uploaded row (filled by the preview/commit actions). */
+  code?: string;
 };
 
 export type ParsedImportRow = {
@@ -40,6 +44,37 @@ export type ImportValidationOptions = {
 export type ImportValidationResult = {
   valid: ValidImportRow[];
   issues: ImportIssue[];
+};
+
+export type ImportPreviewRow = {
+  row: number;
+  code: string;
+  name: string;
+  role: string;
+  resolvedRole: AppRole | null;
+  className: string;
+  password: string;
+  issues: ImportIssue[];
+  /**
+   * Name of the existing account that already owns this code. The admin UI
+   * shows it so the conflict is understandable, and the code can be edited.
+   */
+  conflictName: string | null;
+};
+
+export type ImportPreviewResult = {
+  rows: ImportPreviewRow[];
+  total: number;
+  /** Rows with no problems at all, importable as-is. */
+  ready: number;
+  /** Rows whose code already belongs to an existing account (or to another row). */
+  conflicts: number;
+};
+
+export type ImportPreviewOptions = {
+  /** Pairs of `[code, full_name]` for every account that already exists. */
+  existingAccounts: Iterable<readonly [string, string]>;
+  classNames: Iterable<string>;
 };
 
 export type Workbook = ReturnType<typeof import("xlsx").read>;
@@ -151,6 +186,96 @@ function detectColumnIndexes(headerRow: unknown[]): Record<ImportColumn, number>
 }
 
 /**
+ * Builds a per-row preview without creating anything. Unlike the older
+ * validate-only pass, it keeps every row (even rejected ones) so the admin UI
+ * can show the name/code of each problem and let the admin fix the code inline.
+ *
+ * `conflictName` is the existing account that already owns the row's code, so
+ * the dialog can say exactly whose code it is.
+ */
+export function buildImportPreview(
+  rows: ParsedImportRow[],
+  options: ImportPreviewOptions
+): ImportPreviewResult {
+  const existing = new Map<string, string>();
+  for (const [code, name] of options.existingAccounts) {
+    existing.set(code.trim().toLowerCase(), name);
+  }
+  const classes = new Set(Array.from(options.classNames, (c) => c.trim().toLowerCase()));
+  const seenCodes = new Map<string, number>();
+
+  let conflicts = 0;
+
+  const previewRows: ImportPreviewRow[] = rows.map((row) => {
+    const issues: ImportIssue[] = [];
+    const code = row.code.trim().toLowerCase();
+    let conflictName: string | null = null;
+
+    if (!CODE_PATTERN.test(code)) {
+      issues.push({ row: row.row, column: "code", message: "كود غير صالح (٤-٢٤ حرفًا أبجديًا رقميًا بحروف إنجليزية)." });
+    } else {
+      const owner = existing.get(code);
+      if (owner !== undefined) {
+        conflictName = owner;
+        conflicts += 1;
+        issues.push({
+          row: row.row,
+          column: "code",
+          message: owner ? `الكود مستخدم بالفعل لـ ${owner}.` : "الكود مستخدم بالفعل."
+        });
+      }
+      const seenRow = seenCodes.get(code);
+      if (seenRow !== undefined) {
+        issues.push({
+          row: row.row,
+          column: "code",
+          message: `كود مكرر داخل الملف (نفس كود الصف ${seenRow}).`
+        });
+      } else {
+        seenCodes.set(code, row.row);
+      }
+    }
+
+    if (row.name.length < 2 || row.name.length > 120) {
+      issues.push({ row: row.row, column: "name", message: "الاسم مطلوب (٢-١٢٠ حرفًا)." });
+    }
+
+    const resolvedRole = resolveRole(row.role);
+    if (!resolvedRole) {
+      issues.push({ row: row.row, column: "role", message: "الدور غير صالح (student / teacher / admin فقط)." });
+    }
+
+    if (row.password.length < 8) {
+      issues.push({ row: row.row, column: "password", message: "كلمة المرور قصيرة (٨ أحرف على الأقل)." });
+    }
+
+    const className = row.className.trim();
+    if (className !== "" && !classes.has(className.toLowerCase())) {
+      issues.push({ row: row.row, column: "class", message: `الصف «${className}» غير موجود في النظام.` });
+    }
+
+    return {
+      row: row.row,
+      code,
+      name: row.name,
+      role: row.role,
+      resolvedRole,
+      className,
+      password: row.password,
+      issues,
+      conflictName
+    };
+  });
+
+  return {
+    rows: previewRows,
+    total: previewRows.length,
+    ready: previewRows.filter((row) => row.issues.length === 0).length,
+    conflicts
+  };
+}
+
+/**
  * Validates parsed rows against app rules and live data. A row that touches
  * any invalid column is rejected (account is not created) with the column and
  * Excel row number reported for each problem. Empty class cells are fine
@@ -160,60 +285,26 @@ export function validateImportRows(
   rows: ParsedImportRow[],
   options: ImportValidationOptions
 ): ImportValidationResult {
-  const existing = new Set(Array.from(options.existingCodes, (c) => c.trim().toLowerCase()));
-  const classes = new Set(Array.from(options.classNames, (c) => c.trim().toLowerCase()));
+  const preview = buildImportPreview(rows, {
+    existingAccounts: Array.from(options.existingCodes, (code) => [code, ""] as const),
+    classNames: options.classNames
+  });
 
-  const seenCodes = new Set<string>();
   const valid: ValidImportRow[] = [];
   const issues: ImportIssue[] = [];
 
-  for (const row of rows) {
-    const rowIssues: ImportIssue[] = [];
-
-    if (!CODE_PATTERN.test(row.code)) {
-      rowIssues.push({ row: row.row, column: "code", message: "كود غير صالح (٤-٢٤ حرفًا أبجديًا رقميًا بحروف إنجليزية)." });
-    } else if (existing.has(row.code) || seenCodes.has(row.code)) {
-      rowIssues.push({ row: row.row, column: "code", message: "الكود مستخدم بالفعل." });
-    }
-
-    if (row.name.length < 2 || row.name.length > 120) {
-      rowIssues.push({ row: row.row, column: "name", message: "الاسم مطلوب (٢-١٢٠ حرفًا)." });
-    }
-
-    const role = resolveRole(row.role);
-    if (!role) {
-      rowIssues.push({ row: row.row, column: "role", message: "الدور غير صالح (student / teacher / admin فقط)." });
-    }
-
-    if (row.password.length < 8) {
-      rowIssues.push({ row: row.row, column: "password", message: "كلمة المرور قصيرة (٨ أحرف على الأقل)." });
-    }
-
-    let resolvedClass: string | null = null;
-    const className = row.className.trim();
-    if (className !== "") {
-      const normalized = className.toLowerCase();
-      const match = Array.from(classes).find((c) => c === normalized);
-      if (!match) {
-        rowIssues.push({ row: row.row, column: "class", message: `الصف «${className}» غير موجود في النظام.` });
-      } else {
-        resolvedClass = className;
-      }
-    }
-
-    if (rowIssues.length > 0) {
-      issues.push(...rowIssues);
+  for (const row of preview.rows) {
+    if (row.issues.length > 0) {
+      issues.push(...row.issues);
       continue;
     }
-
-    if (!role) continue;
-    seenCodes.add(row.code);
+    if (!row.resolvedRole) continue;
     valid.push({
       row: row.row,
       code: row.code,
       name: row.name,
-      role,
-      className: resolvedClass,
+      role: row.resolvedRole,
+      className: row.className === "" ? null : row.className,
       password: row.password
     });
   }

@@ -1,10 +1,10 @@
 -- ============================================================
--- 1) RAISE STORAGE VIDEO LIMIT TO 5GB (no practical limit)
+-- 1) RAISE STORAGE VIDEO LIMIT TO 2GB
 --    Run in Supabase → SQL Editor → New query → Run
 -- ============================================================
 update storage.buckets
-set file_size_limit = 5368709120
-where id in ('message-media', 'submissions');
+set file_size_limit = 2147483648
+where id in ('message-media', 'submissions', 'support-media');
 
 
 -- ============================================================

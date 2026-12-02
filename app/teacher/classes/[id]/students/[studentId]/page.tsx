@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { requireSession } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ export default async function TeacherStudentPage({
 }: {
   params: Promise<{ id: string; studentId: string }>;
 }) {
+  const { profile } = await requireSession(["teacher", "admin"]);
   const { id: classId, studentId } = await params;
   const supabase = await createSupabaseServerClient();
 
@@ -35,6 +37,9 @@ export default async function TeacherStudentPage({
         "id, status, last_message_at, grades(grade, comment), assignment:assignments!inner(title, max_grade, class_id)"
       )
       .eq("student_id", studentId)
+      // Filter the class in the query instead of loading every conversation the
+      // student ever had and discarding the other classes in JavaScript.
+      .eq("assignments.class_id", classId)
       .order("updated_at", { ascending: false })
   ]);
   const klass = klassRes.data;
@@ -125,7 +130,7 @@ export default async function TeacherStudentPage({
           ) : null}
         </div>
       </PageShell>
-      <AppNav role="teacher" />
+      <AppNav role={profile.role} />
     </>
   );
 }

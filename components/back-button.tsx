@@ -1,10 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export function BackButton({ fallbackHref = "/teacher" }: { fallbackHref?: string }) {
+export function BackButton({
+  fallbackHref = "/teacher",
+  preferHistory = true
+}: {
+  fallbackHref?: string;
+  preferHistory?: boolean;
+}) {
   const router = useRouter();
 
   return (
@@ -14,12 +19,13 @@ export function BackButton({ fallbackHref = "/teacher" }: { fallbackHref?: strin
       size="sm"
       className="-mx-2 text-muted-foreground"
       onClick={() => {
-        const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
-        if (idx > 0) router.back();
-        else if (fallbackHref) router.replace(fallbackHref);
+        if (preferHistory && typeof window !== "undefined" && window.history.length > 1) {
+          router.back();
+        } else {
+          router.replace(fallbackHref);
+        }
       }}
     >
-      <ArrowLeft className="size-4" />
       رجوع
     </Button>
   );

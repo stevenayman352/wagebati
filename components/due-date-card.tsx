@@ -44,7 +44,7 @@ export function DueDateCard({ dueAt }: { dueAt: string | null }) {
         <CalendarDays className="size-5" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-semibold text-muted-foreground">موعد التسليم</p>
+        <p className="text-xs font-semibold text-muted-foreground">اخر موعد للتسليم</p>
         <p className="truncate font-bold">{formatDueDate(dueAt)}</p>
       </div>
       <span className={cn("shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold", chip[status.tone])}>{status.label}</span>

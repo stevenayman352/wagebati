@@ -3,11 +3,22 @@
 -- Safe to run again (everything is idempotent).
 -- ============================================================
 
--- 1) Storage: allow videos up to 5GB in chat + submissions (no practical video limit)
+-- 1) Storage: allow videos up to 2GB in chat + submissions + support.
+--    The dashboard global limit must also be 2GB.
 update storage.buckets
-set file_size_limit = 5368709120,
+set file_size_limit = 2147483648,
     allowed_mime_types = array['video/mp4','video/quicktime','image/jpeg','image/png','image/webp','audio/mpeg']
-where id in ('message-media','submissions');
+where id in ('message-media','submissions','support-media');
+
+-- 1b) Drop the old 250MB metadata caps (and widen the support chat column,
+--     which was an integer and could not even hold a 2GB value).
+alter table public.messages
+  drop constraint if exists messages_file_size_check;
+alter table public.submissions
+  drop constraint if exists submissions_video_size_check;
+alter table public.support_messages
+  alter column file_size type bigint,
+  drop constraint if exists support_messages_file_size_check;
 
 -- 2) Live feed/bell: publish notifications to realtime
 do $$

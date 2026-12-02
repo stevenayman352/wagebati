@@ -4,20 +4,20 @@ import { NotificationFeed, type NotificationRow } from "@/components/notificatio
 import { PushEnabler } from "@/components/push-enabler";
 import { AppNav } from "@/components/app-nav";
 import { PageShell } from "@/components/page-shell";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { BellRing, ArrowUpRight } from "lucide-react";
 
 export const metadata = { title: "الإشعارات" };
 
 type NotificationRecord = NotificationRow & { id: string };
 
-async function loadNotifications(userId: string) {
-  "use cache: private";
+async function loadNotifications(userId: string, sessionToken: string) {
+  "use cache";
   cacheTag(`notifications:${userId}`);
-  cacheLife({ stale: 60 });
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [{ data: notifications }, { count }] = await Promise.all([
     supabase
@@ -36,9 +36,9 @@ async function loadNotifications(userId: string) {
 }
 
 export default async function NotificationsPage() {
-  const profile = await requireRole(["admin", "teacher", "student"]);
+  const { profile, accessToken } = await requireSession(["admin", "teacher", "student"]);
 
-  const data = await loadNotifications(profile.id);
+  const data = await loadNotifications(profile.id, accessToken);
 
   const home = profile.role === "admin" ? "/admin" : profile.role === "teacher" ? "/teacher" : "/student";
   const navRole = profile.role === "admin" ? "admin" : profile.role;

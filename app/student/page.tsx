@@ -2,10 +2,13 @@ import { LogoutButton } from "@/components/logout-button";
 import { AppNav } from "@/components/app-nav";import { PageShell } from "@/components/page-shell";
 import { AssignmentItem } from "@/components/assignment-item";
 import { cacheLife, cacheTag } from "next/cache";
-import { requireRole } from "@/lib/auth";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireSession } from "@/lib/auth";
+import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { NotificationGate } from "@/components/notification-gate";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import {
+  conversationIdsNeedingMessageScan,
+  fetchStudentChatActivity
+} from "@/lib/assignment-activity";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import {
   computeAssignmentStatus,
@@ -24,6 +27,7 @@ type Row = {
   submissions?: { count: number }[] | null;
   assignment?: {
     title?: string;
+    instructions?: string | null;
     due_at?: string | null;
     max_grade?: number;
     status?: string;
@@ -50,18 +54,18 @@ const STATUS_TITLES = {
   completed: STATUS_LABEL.completed
 } as const;
 
-async function loadStudentDashboard(studentId: string) {
+async function loadStudentDashboard(studentId: string, sessionToken: string) {
   "use cache: private";
   cacheTag(`student-dashboard:${studentId}`);
   cacheLife({ stale: 60 });
 
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseTokenClient(sessionToken);
 
   const [convRes, enrollRes] = await Promise.all([
     supabase
       .from("conversations")
       .select(
-        "id, status, closed_by, closed_at, grades(grade), submissions(count), assignment:assignments!inner(title, due_at, max_grade, status, class_id, published_at, created_at, classes!inner(name))"
+        "id, status, closed_by, closed_at, grades(grade), submissions(count), assignment:assignments!inner(title, instructions, due_at, max_grade, status, class_id, published_at, created_at, classes!inner(name))"
       )
       .eq("student_id", studentId)
       .order("created_at", { ascending: false }),
@@ -72,15 +76,27 @@ async function loadStudentDashboard(studentId: string) {
   ]);
   const rows = (convRes.data ?? []) as unknown as Row[];
 
-  const conversationIds = rows.map((r) => r.id);
-  const chatActive = await fetchStudentChatActivity(supabase, conversationIds);
-
   // Plain record rather than a Map: the loader is cached and the value has to
   // stay serialisable.
   const joinedByClass: Record<string, string> = {};
   for (const e of (enrollRes.data ?? []) as { class_id: string; created_at: string }[]) {
     joinedByClass[e.class_id] = e.created_at;
   }
+
+  // A row with a grade or a submission already counts as activity, so its
+  // messages cannot change its status; scan only the rest. On top of that, the
+  // page's visibility rule hides every assignment that is not published or
+  // whose class the student is no longer in (the transferred-student backfill
+  // case) regardless of activity, so scanning messages for those rows cannot
+  // change anything either.
+  const needsMessageScan = conversationIdsNeedingMessageScan(
+    rows,
+    (r) => {
+      const a = r.assignment;
+      return a?.status === "published" && Boolean(joinedByClass[a.class_id ?? ""]);
+    }
+  );
+  const chatActive = await fetchStudentChatActivity(supabase, needsMessageScan);
 
   return {
     rows,
@@ -94,7 +110,7 @@ export default async function StudentPage({
 }: {
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const profile = await requireRole(["student"]);
+  const { profile, accessToken } = await requireSession(["student"]);
   const { tab } = await searchParams;
 
   if (tab === "account") {
@@ -131,7 +147,7 @@ export default async function StudentPage({
     );
   }
 
-  const data = await loadStudentDashboard(profile.id);
+  const data = await loadStudentDashboard(profile.id, accessToken);
   const chatActive = new Set(data.chatActivityIds);
 
   // eslint-disable-next-line react-hooks/purity
@@ -141,22 +157,28 @@ export default async function StudentPage({
   // if it did not already end before they joined that class. A transfer used
   // to backfill a conversation for every published assignment of the new
   // class, which made months of old homework appear as "لم يسلم بعد".
-  const rows = data.rows.filter((r) => {
-    const a = r.assignment;
-    if (!a) return false;
-    const grade = r.grades?.grade;
-    return isAssignmentVisibleToStudent({
-      assignmentStatus: a.status ?? "",
-      dueAt: a.due_at ?? null,
-      publishedAt: a.published_at ?? null,
-      createdAt: a.created_at ?? "",
-      joinedAt: data.joinedByClass[a.class_id ?? ""] ?? null,
-      hasActivity:
-        (grade !== undefined && grade !== null) ||
-        (r.submissions?.[0]?.count ?? 0) > 0 ||
-        chatActive.has(r.id)
+  const rows = data.rows
+    .filter((r) => {
+      const a = r.assignment;
+      if (!a) return false;
+      const grade = r.grades?.grade;
+      return isAssignmentVisibleToStudent({
+        assignmentStatus: a.status ?? "",
+        dueAt: a.due_at ?? null,
+        publishedAt: a.published_at ?? null,
+        createdAt: a.created_at ?? "",
+        joinedAt: data.joinedByClass[a.class_id ?? ""] ?? null,
+        hasActivity:
+          (grade !== undefined && grade !== null) ||
+          (r.submissions?.[0]?.count ?? 0) > 0 ||
+          chatActive.has(r.id)
+      });
+    })
+    .sort((a, b) => {
+      const aTime = Date.parse(a.assignment?.created_at ?? "");
+      const bTime = Date.parse(b.assignment?.created_at ?? "");
+      return (Number.isFinite(aTime) ? aTime : 0) - (Number.isFinite(bTime) ? bTime : 0);
     });
-  });
 
   const statusOf = new Map<string, StudentStatusKey>();
   for (const r of rows) {

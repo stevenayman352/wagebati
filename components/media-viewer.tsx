@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Download, Pause, Play, RotateCcw, RotateCw } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 function fmtTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
@@ -35,6 +36,20 @@ function Player({ src }: { src: string }) {
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [rate, setRate] = useState<1 | 1.5 | 2>(1);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setReady(false);
+    setPlaying(false);
+    setCurrent(0);
+    setDuration(0);
+  }, [src]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.playbackRate = rate;
+  }, [rate, src]);
 
   function togglePlay() {
     const v = videoRef.current;
@@ -52,19 +67,42 @@ function Player({ src }: { src: string }) {
 
   return (
     <div className="flex h-full w-full flex-col">
-      <div className="flex min-h-0 flex-1 items-center justify-center">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center">
         <video
           ref={videoRef}
           src={src}
           playsInline
+          preload="auto"
+          autoPlay
+          disablePictureInPicture
+          controls={false}
           className="max-h-full max-w-full"
           onClick={togglePlay}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onLoadedMetadata={(e) => {
+            setDuration(e.currentTarget.duration);
+            e.currentTarget.playbackRate = rate;
+          }}
+          onLoadedData={() => setReady(true)}
+          onCanPlay={(e) => {
+            setReady(true);
+            void e.currentTarget.play().catch(() => {});
+          }}
+          onWaiting={() => setReady(false)}
+          onPlaying={() => {
+            setReady(true);
+            setPlaying(true);
+          }}
           onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
         />
+        {!ready ? (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/20 text-white">
+            <span className="size-8 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            <span className="text-sm font-medium">جارٍ تحميل الفيديو...</span>
+          </div>
+        ) : null}
       </div>
 
       <div dir="ltr" className="flex items-center gap-3 px-4 pb-3 pt-4 text-white">
@@ -116,6 +154,24 @@ function Player({ src }: { src: string }) {
         <span className="shrink-0 text-xs font-semibold tabular-nums">
           {fmtTime(current)} / {fmtTime(duration)}
         </span>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {([1, 1.5, 2] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setRate(r)}
+              className={cn(
+                "rounded-md px-1.5 py-1 text-xs font-semibold transition-colors",
+                rate === r ? "bg-white text-slate-900" : "bg-white/10 text-white hover:bg-white/20"
+              )}
+              aria-label={`سرعة التشغيل ${r}x`}
+              aria-pressed={rate === r}
+            >
+              {r}x
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );
