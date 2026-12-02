@@ -40,13 +40,6 @@ function Player({ src }: { src: string }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    setReady(false);
-    setPlaying(false);
-    setCurrent(0);
-    setDuration(0);
-  }, [src]);
-
-  useEffect(() => {
     const v = videoRef.current;
     if (v) v.playbackRate = rate;
   }, [rate, src]);
@@ -237,7 +230,7 @@ export function MediaViewer({
         </div>
       ) : (
         <div className="min-h-0 flex-1">
-          <Player src={src} />
+          <Player key={src} src={src} />
         </div>
       )}
     </div>

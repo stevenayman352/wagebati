@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Bell, BellOff, X } from "lucide-react";
 import {
@@ -12,26 +12,37 @@ import {
 
 type PermissionState = NotificationPermission | "checking" | "unsupported" | "need-install";
 
+function getEnvironmentPermission(): PermissionState {
+  if (!pushSupported()) {
+    return isIOSDevice() && !isStandaloneMode() ? "need-install" : "unsupported";
+  }
+  return Notification.permission;
+}
+
+const subscribePermission = () => () => {};
+const getServerPermission = (): PermissionState => "checking";
+
 export function NotificationGate({ children }: { children: React.ReactNode }) {
-  const [permission, setPermission] = useState<PermissionState>("checking");
+  const [permissionOverride, setPermissionOverride] = useState<PermissionState | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [working, setWorking] = useState(false);
+  const environmentPermission = useSyncExternalStore(
+    subscribePermission,
+    getEnvironmentPermission,
+    getServerPermission
+  );
+  const permission = permissionOverride ?? environmentPermission;
 
   useEffect(() => {
-    if (!pushSupported()) {
-      setPermission(isIOSDevice() && !isStandaloneMode() ? "need-install" : "unsupported");
-      return;
-    }
-    setPermission(Notification.permission);
-    if (Notification.permission === "granted") {
+    if (environmentPermission === "granted") {
       void ensurePushSubscription({ requestPermission: false });
     }
-  }, []);
+  }, [environmentPermission]);
 
   async function enable() {
     if (permission === "unsupported") return;
     if (isIOSDevice() && !isStandaloneMode()) {
-      setPermission("need-install");
+      setPermissionOverride("need-install");
       return;
     }
     setWorking(true);
@@ -41,16 +52,16 @@ export function NotificationGate({ children }: { children: React.ReactNode }) {
       }
       const result = await ensurePushSubscription({ requestPermission: false });
       if (result.status === "subscribed") {
-        setPermission("granted");
+        setPermissionOverride("granted");
         setDismissed(true);
       } else if (result.status === "denied" || ("Notification" in window && Notification.permission === "denied")) {
-        setPermission("denied");
+        setPermissionOverride("denied");
       } else if (result.status === "need-install") {
-        setPermission("need-install");
+        setPermissionOverride("need-install");
       } else if (result.status === "unsupported") {
-        setPermission("unsupported");
+        setPermissionOverride("unsupported");
       } else {
-        setPermission("Notification" in window ? Notification.permission : "unsupported");
+        setPermissionOverride("Notification" in window ? Notification.permission : "unsupported");
       }
     } finally {
       setWorking(false);
