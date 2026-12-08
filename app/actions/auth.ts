@@ -14,7 +14,7 @@ import type { ActionState } from "@/lib/types";
 export async function signInAction(formData: FormData) {
   if (!hasSupabaseConfig()) redirect("/login?error=not_configured");
 
-  const code = String(formData.get("code") ?? "").trim();
+  const code = String(formData.get("code") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
 
   const admin = createSupabaseAdminClient();
@@ -116,15 +116,15 @@ export async function changePasswordAction(formData: FormData) {
 
 export async function verifyAdminPasswordAction(formData: FormData): Promise<ActionState> {
   const password = String(formData.get("password") ?? "");
-  if (!password) return { ok: false, message: "يرجى إدخال كلمة المرور" };
+  if (!password) return { ok: false, message: "اكتب كلمة المرور أولًا." };
 
   const supabase = await createSupabaseServerClient();
   const {
     data: { user }
   } = await supabase.auth.getUser();
-  if (!user?.email) return { ok: false, message: "غير مصرح" };
+  if (!user?.email) return { ok: false, message: "تعذر التحقق." };
 
   const { error } = await supabase.auth.signInWithPassword({ email: user.email, password });
-  if (error) return { ok: false, message: "كلمة مرور الأدمن غير صحيحة" };
+  if (error) return { ok: false, message: "كلمة المرور غير صحيحة." };
   return { ok: true, message: "" };
 }

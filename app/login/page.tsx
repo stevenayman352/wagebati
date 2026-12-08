@@ -2,9 +2,9 @@ import { LoginForm } from "./login-form";
 import { hasSupabaseConfig } from "@/lib/supabase/config";
 
 const errorMessages: Record<string, string> = {
-  invalid_credentials: "بيانات الدخول غير صحيحة",
-  inactive: "الحساب غير مفعل",
-  not_configured: "إعدادات النظام غير مكتملة"
+  invalid_credentials: "الكود أو كلمة المرور غير صحيحة.",
+  inactive: "هذا الحساب غير مفعّل.",
+  not_configured: "إعدادات الدخول غير مكتملة."
 };
 
 export const metadata = {
