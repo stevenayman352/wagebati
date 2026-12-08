@@ -124,7 +124,6 @@ export function MessageComposer({
   const [localError, setLocalError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingUpload | null>(null);
   const [recorderOpen, setRecorderOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [staged, setStaged] = useState<StagedMedia | null>(null);
   const [mediaState, setMediaState] = useState<ActionState>(init);
   const [sendingMedia, setSendingMedia] = useState(false);
@@ -143,7 +142,6 @@ export function MessageComposer({
    * not-yet-cleared field and post the message twice.
    */
   const sendLockRef = useRef(false);
-  const videoFileRef = useRef<HTMLInputElement>(null);
   const imageFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -263,7 +261,6 @@ export function MessageComposer({
       originalFileSize,
       compressionStatus
     });
-    setMenuOpen(false);
   }
 
   async function handleVideoPick(e: React.ChangeEvent<HTMLInputElement>) {
@@ -359,8 +356,6 @@ export function MessageComposer({
       >
         <div className="mx-auto w-full max-w-5xl px-4 pt-2 md:px-6">
           <div className={cn("grid gap-2", fill ? "pb-2.5" : "pb-[calc(env(safe-area-inset-bottom)_+_var(--nav-h)_+_0.5rem)]")}>
-    {menuOpen && !uploading ? <div className="fixed inset-0 z-20" onClick={() => setMenuOpen(false)} aria-hidden /> : null}
-
       {staged ? (
         <div className="flex items-center justify-between gap-2 rounded-full border border-primary/30 bg-primary/[0.06] px-3 py-1.5 animate-slide-up">
           <span className="flex min-w-0 items-center gap-2 text-sm">
@@ -414,50 +409,21 @@ export function MessageComposer({
       ) : null}
 
       <div className="flex items-end gap-1 rounded-2xl border border-border/70 bg-background p-1 shadow-card transition-shadow focus-within:border-primary/50 focus-within:ring-4 focus-within:ring-primary/15">
-        <div className="relative">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
-            disabled={disabled || uploading || sendingMedia || sendingVoice}
-            onClick={() => setMenuOpen((v) => !v)}
-            aria-label="إرفاق فيديو أو صورة"
-            aria-expanded={menuOpen}
-          >
-            {uploading && pending?.kind !== "voice" ? (
-              <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-            ) : (
-              <Paperclip className="size-[18px]" />
-            )}
-          </Button>
-          {menuOpen && !uploading ? (
-            <div className="absolute bottom-11 left-0 z-30 grid gap-1 rounded-2xl border border-border/70 bg-card p-1.5 shadow-xl animate-pop" role="menu" aria-label="إرفاق">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="justify-start gap-2 rounded-xl px-3 py-2"
-                onClick={() => videoFileRef.current?.click()}
-                disabled={disabled || anyBusy}
-              >
-                <Video className="size-4 text-primary" />
-                فيديو
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="justify-start gap-2 rounded-xl px-3 py-2"
-                onClick={() => imageFileRef.current?.click()}
-                disabled={disabled || anyBusy}
-              >
-                <Camera className="size-4 text-primary" />
-                صورة
-              </Button>
-            </div>
-          ) : null}
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
+          disabled={disabled || uploading || sendingMedia || sendingVoice}
+          onClick={() => imageFileRef.current?.click()}
+          aria-label="إرفاق صورة أو فيديو"
+        >
+          {uploading && pending?.kind !== "voice" ? (
+            <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          ) : (
+            <Paperclip className="size-[18px]" />
+          )}
+        </Button>
         <form
           ref={textFormRef}
           action={(fd) => {
@@ -534,8 +500,7 @@ export function MessageComposer({
             )}
           </Button>
         </form>
-        <input ref={videoFileRef} type="file" accept={allowedMimeFor("video")} className="hidden" onChange={(e) => void handleVideoPick(e)} disabled={disabled} />
-        <input ref={imageFileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => void handleImagePick(e)} disabled={disabled} />
+        <input ref={imageFileRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; if (f.type.startsWith("video/")) void handleVideoPick({ target: { files: [f], value: "" } } as unknown as React.ChangeEvent<HTMLInputElement>); else void handleImagePick({ target: { files: [f], value: "" } } as unknown as React.ChangeEvent<HTMLInputElement>); }} disabled={disabled} />
       </div>
 
       {pending ? (

@@ -192,12 +192,16 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
             ref={videoInputRef}
             type="file"
             accept={allowedMimeFor("video")}
-            className="block w-full cursor-pointer rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm file:me-2 file:rounded-md file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:font-medium file:text-primary"
+            className="block w-full max-w-full min-w-0 cursor-pointer rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm file:me-2 file:rounded-md file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:font-medium file:text-primary"
             onChange={(e) => void handleMainPick(e)}
           />
         </div>
       )}
-      {mainFile ? <p className="text-sm text-muted-foreground">{mainFile.name}</p> : null}
+      {mainFile ? (
+        <p className="min-w-0 max-w-full truncate text-sm text-muted-foreground" dir="auto" title={mainFile.name}>
+          {mainFile.name}
+        </p>
+      ) : null}
 
       <div className="grid gap-2">
         <Label htmlFor="image-files">صور توضيحية (اختياري، حتى 10 صور)</Label>
@@ -206,7 +210,7 @@ export function SubmissionUploader({ conversationId, nextAttempt }: { conversati
           type="file"
           multiple
           accept="image/jpeg,image/png,image/webp"
-          className="block w-full cursor-pointer rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm file:me-2 file:rounded-md file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:font-medium file:text-primary"
+          className="block w-full max-w-full min-w-0 cursor-pointer rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm file:me-2 file:rounded-md file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:font-medium file:text-primary"
           onChange={(e) => setImageFiles(Array.from(e.target.files ?? []).slice(0, 10))}
         />
       </div>

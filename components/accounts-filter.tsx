@@ -141,8 +141,9 @@ export function AccountsFilter({
   }, []);
 
   useEffect(() => {
+    const timers = longPressTimers.current;
     return () => {
-      Object.values(longPressTimers.current).forEach(clearTimeout);
+      Object.values(timers).forEach(clearTimeout);
     };
   }, []);
 

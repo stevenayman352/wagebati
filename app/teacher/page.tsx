@@ -1,5 +1,6 @@
-import Link from "next/link";
+﻿import Link from "next/link";
 import { cacheLife, cacheTag } from "next/cache";
+import { connection } from "next/server";
 import { ActionForm } from "@/components/action-form";
 import { LogoutButton } from "@/components/logout-button";
 import { Badge } from "@/components/ui/badge";
@@ -59,7 +60,7 @@ function formatDate(value: string | null) {
   return formatAppDate(value);
 }
 
-async function loadTeacherDashboard(profileId: string, sessionToken: string) {
+async function loadTeacherDashboard(profileId: string, sessionToken: string, nowMs: number) {
   "use cache: private";
   cacheTag(`teacher-dashboard:${profileId}`);
   cacheLife({ stale: 60 });
@@ -90,7 +91,6 @@ async function loadTeacherDashboard(profileId: string, sessionToken: string) {
 
   const classIds = (classesRes.data ?? []).map((c) => c.id as string);
   const candidateAssignments = (assignmentsRes.data ?? []) as unknown as Row[];
-  const nowMs = Date.now();
   // Past-due published assignments are always excluded from activeRows below,
   // regardless of conversation state. Skip their conversation/activity reads to
   // avoid scanning archive homework while preserving semantics.
@@ -218,6 +218,9 @@ export default async function TeacherPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const { profile, accessToken } = await requireSession(["teacher", "admin"]);
+  await connection();
+  // eslint-disable-next-line react-hooks/purity -- connection() marks request-time; nowMs is per-request status boundary.
+  const nowMs = Date.now();
   const { tab } = await searchParams;
 
   if (tab === "account") {
@@ -258,13 +261,10 @@ export default async function TeacherPage({
     );
   }
 
-  const data = await loadTeacherDashboard(profile.id, accessToken);
+  const data = await loadTeacherDashboard(profile.id, accessToken, nowMs);
 
   const classIds = data.classTeacherIds;
   const classIdSet = new Set(classIds);
-
-  // eslint-disable-next-line react-hooks/purity
-  const nowMs = Date.now();
 
   const assignmentById = new Map((data.assignments as unknown as Row[]).map((a) => [a.id, a]));
   const conversations = (data.conversations as DashboardConversation[]).filter((c) => {
@@ -405,17 +405,19 @@ export default async function TeacherPage({
         </header>
 
         {/* Status cards */}
-        <section className="mb-6 rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card md:p-5">
-          <div className="mb-4 flex items-center gap-2.5">
-            <span className="flex size-8 items-center justify-center rounded-xl bg-primary/12">
-              <BarChart3 className="size-4 text-primary" />
-            </span>
-            <div>
-              <h2 className="text-[var(--text-h2)] font-bold">إحصائيات الواجبات</h2>
-              <p className="text-xs text-muted-foreground">الواجبات النشطة فقط</p>
+        <section className="mb-8 rounded-2xl border border-border/70 bg-card p-4 shadow-card sm:p-6">
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex size-10 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/10">
+                <BarChart3 className="size-4 text-primary" />
+              </span>
+              <div>
+                <h2 className="text-[var(--text-h2)] font-bold">إحصائيات الواجبات</h2>
+                <p className="text-xs text-muted-foreground">الواجبات النشطة فقط</p>
+              </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             {MAIN_STATUSES.map((key, i) => {
               const Icon = statusCardIcon[key];
               const wide = key === "under_review";
@@ -425,32 +427,32 @@ export default async function TeacherPage({
                   href={`/teacher/assignments?status=${key}`}
                   style={{ animationDelay: `${i * 45}ms` }}
                   className={cn(
-                    "group relative overflow-hidden rounded-2xl border p-4 shadow-card transition-all animate-slide-up hover:-translate-y-0.5 hover:shadow-raise active:translate-y-0",
+                    "group relative overflow-hidden rounded-2xl border p-4 shadow-[0_1px_2px_oklch(0.25_0.03_258/0.04)] transition-all duration-200 animate-slide-up hover:-translate-y-0.5 hover:shadow-raise focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 active:translate-y-0",
                     wide
-                      ? "col-span-2 border-primary/25 bg-gradient-to-l from-primary/10 via-accent/5 to-card"
-                      : "border-border/70 bg-card"
+                      ? "col-span-2 border-primary/20 bg-gradient-to-l from-primary/[0.09] via-accent/20 to-card"
+                      : "border-border/70 bg-background/60 hover:bg-card"
                   )}
                 >
-                  <div className={cn("flex items-center justify-between gap-2", wide && "mb-2")}>
+                  <div className={cn("flex items-start justify-between gap-3", wide && "mb-3")}>
                     <span
                       className={cn(
-                        "flex shrink-0 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-105",
+                        "flex shrink-0 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-[1.03]",
                         statusCardTone[key],
                         wide ? "size-12" : "size-10"
                       )}
                     >
-                      <Icon className={wide ? "size-6" : "size-5"} />
+                      <Icon className={wide ? "size-5" : "size-[1.1rem]"} />
                     </span>
                     <span
                       className={cn(
-                        "font-extrabold leading-none tabular-nums",
-                        wide ? "text-[2.5rem]" : "text-[1.7rem]"
+                        "font-extrabold leading-none tabular-nums tracking-tight",
+                        wide ? "text-[2.6rem]" : "text-[1.75rem]"
                       )}
                     >
                       {statusCounts.get(key) ?? 0}
                     </span>
                   </div>
-                  <p className={cn("font-semibold text-muted-foreground", wide ? "text-sm" : "mt-2.5 text-xs")}>
+                  <p className={cn("font-semibold text-muted-foreground", wide ? "text-sm" : "mt-3 text-xs")}>
                     {STATUS_LABEL[key]}
                   </p>
                 </Link>
@@ -463,59 +465,58 @@ export default async function TeacherPage({
           {/* Main column: assignments */}
           <div className="lg:col-span-2">
             <section className="mb-6">
-              <div className="mb-3 flex items-center gap-2">
-                <span className="flex size-6 items-center justify-center rounded-full bg-primary/12">
-                  <FileText className="size-3.5 text-primary" />
+              <div className="mb-4 flex items-center gap-3">
+                <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/10">
+                  <FileText className="size-4 text-primary" />
                 </span>
-                <h2 className="text-[var(--text-h2)] font-bold">الواجبات النشطة</h2>
+                <div>
+                  <h2 className="text-[var(--text-h2)] font-bold">الواجبات النشطة</h2>
+                  <p className="text-xs text-muted-foreground">آخر الواجبات التي تحتاج متابعة الآن</p>
+                </div>
               </div>
-              <div className="grid gap-2.5">
+              <div className="grid gap-3">
                 {activeRows.map((a, i) => (
-                  <div key={a.id} style={{ animationDelay: `${i * 45}ms` }} className="animate-slide-up rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div key={a.id} style={{ animationDelay: `${i * 45}ms` }} className="animate-slide-up rounded-2xl border border-border/70 bg-card p-4 shadow-card transition-all duration-200 hover:border-primary/20 hover:shadow-raise sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          {/* `truncate` here meant whitespace-nowrap, so a long title
-                              could not wrap and pushed the row wider than the card.
-                              min-w-0 lets the flex item shrink, break-words handles
-                              single long words, and the clamp caps it at two lines. */}
-                          <span className="line-clamp-2 min-w-0 break-words text-base font-bold">
+                          <span className="line-clamp-2 min-w-0 break-words text-base font-bold leading-snug">
                             {a.title}
                           </span>
                           <Badge variant="success">نشط</Badge>
                           {(() => {
                             const n = needsByAssignment.get(a.id) ?? 0;
                             return n > 0 ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-semibold text-warning-foreground">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-warning/12 px-2.5 py-1 text-[0.7rem] font-semibold text-warning-foreground ring-1 ring-warning/20">
                                 بحاجة متابعة {n}
                               </span>
                             ) : null;
                           })()}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                          <span>{a.classes?.name}</span>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                          <span className="font-medium text-foreground/75">{a.classes?.name}</span>
                           {a.assignment_attachments?.[0]?.count ? (
                             <span className="inline-flex items-center gap-1">
-                              <Paperclip className="size-3" /> {a.assignment_attachments[0].count}
+                              <Paperclip className="size-3" /> {a.assignment_attachments[0].count} مرفق
                             </span>
                           ) : null}
                         </div>
                       </div>
-                      <div className="shrink-0 text-left text-xs text-muted-foreground">
-                        اخر موعد للتسليم: {formatDate(a.due_at)}<br />
-                        الدرجة:{a.max_grade}
+                      <div className="shrink-0 rounded-xl bg-muted/50 px-3 py-2 text-left text-[0.72rem] leading-relaxed text-muted-foreground ring-1 ring-border/50">
+                        آخر موعد: {formatDate(a.due_at)}<br />
+                        الدرجة: {a.max_grade}
                       </div>
                     </div>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Button asChild variant="ghost" size="sm">
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Button asChild variant="outline" size="sm">
                         <Link href={`/teacher/assignments/${a.id}`}>متابعة الواجب</Link>
                       </Button>
                     </div>
                   </div>
                 ))}
                 {activeRows.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-border bg-card/50 p-6 text-center text-sm text-muted-foreground">
-                    لا توجد واجبات نشطة بعد. أنشئ واجبًا من الأسفل أو تصفح الواجبات في تبويب الإحصائيات.
+                  <p className="rounded-2xl border border-dashed border-border bg-muted/20 p-8 text-center text-sm leading-relaxed text-muted-foreground">
+                    لا توجد واجبات نشطة بعد. أنشئ واجبًا من الأسفل.
                   </p>
                 ) : null}
               </div>
@@ -524,15 +525,17 @@ export default async function TeacherPage({
 
           {/* Side column: classes + new assignment */}
           <div className="space-y-6">
-            <section className="rounded-[var(--radius-lg)] border border-border/70 bg-card p-5 shadow-card">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Users className="size-4 text-primary" />
+            <section className="rounded-2xl border border-border/70 bg-card p-5 shadow-card">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/10">
+                    <Users className="size-4 text-primary" />
+                  </span>
                   <h2 className="font-bold">الصفوف</h2>
                 </div>
                 <Badge variant="secondary">{(classes ?? []).length}</Badge>
               </div>
-              <div className="grid gap-2">
+              <div className="grid gap-2.5">
                 {(classes ?? []).map((c) => (
                   <ClassTile
                     key={c.id}
@@ -543,39 +546,42 @@ export default async function TeacherPage({
                     dueAtMs={activeClassIds.has(c.id) ? activeDueByClass.get(c.id) ?? null : null}
                   />
                 ))}
-                {(classes ?? []).length === 0 ? <p className="text-sm text-muted-foreground">لا توجد صفوف.</p> : null}
+                {(classes ?? []).length === 0 ? <p className="rounded-xl bg-muted/30 p-4 text-sm text-muted-foreground">لا توجد صفوف.</p> : null}
               </div>
             </section>
           </div>
         </div>
 
         {/* New assignment */}
-        <section className="rounded-[var(--radius-lg)] border border-primary/20 bg-primary/[0.03] p-5">
-          <div className="mb-4 flex items-center gap-2">
-            <span className="flex size-6 items-center justify-center rounded-full bg-primary text-primary-foreground">
-              <Plus className="size-3.5" />
+        <section className="rounded-2xl border border-primary/15 bg-gradient-to-b from-primary/[0.045] to-card p-5 shadow-card sm:p-6">
+          <div className="mb-5 flex items-center gap-3">
+            <span className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-[0_6px_16px_-8px_oklch(0.5_0.2_262/0.7)]">
+              <Plus className="size-4" />
             </span>
-            <h2 className="text-[var(--text-h2)] font-bold">واجب جديد</h2>
+            <div>
+              <h2 className="text-[var(--text-h2)] font-bold">واجب جديد</h2>
+              <p className="text-xs text-muted-foreground">أنشئ واجبًا جديدًا وحدد الصف والموعد والدرجة.</p>
+            </div>
           </div>
           {classIds !== null && classes?.length === 0 ? (
-            <p className="text-sm text-destructive">لم تُربط بأي صف بعد. اطلب من الإدارة ربطك بصنف.</p>
+            <p className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">لم تُربط بأي صف بعد. اطلب من الإدارة ربطك بصنف.</p>
           ) : (
             <ActionForm action={createAssignmentAction} className="grid gap-4 md:grid-cols-2" submitLabel="نشر الواجب">
-              <div className="grid gap-1.5">
+              <div className="grid gap-2">
                 <Label htmlFor="classId">الصف</Label>
-                <select id="classId" name="classId" className="h-9 rounded-lg border border-border bg-background px-2.5 text-sm" required>
+                <select id="classId" name="classId" className="h-10 rounded-xl border border-input bg-background/80 px-3 text-sm shadow-[0_1px_2px_oklch(0.25_0.03_258/0.03)] outline-none transition-[border-color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/20" required>
                   {(classes ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
               </div>
-              <div className="grid gap-1.5">
+              <div className="grid gap-2">
                 <Label htmlFor="title">عنوان الواجب</Label>
-                <Input id="title" name="title" required />
+                <Input id="title" name="title" placeholder="مثال: مراجعة الدرس الأول" required />
               </div>
               <InstructionsWithLinks />
               <DueDateInputs />
-              <div className="grid gap-1.5">
+              <div className="grid gap-2">
                 <Label htmlFor="maxGrade">الدرجة العظمى</Label>
                 <Input id="maxGrade" name="maxGrade" type="number" min="0.5" max="1000" step="0.5" defaultValue="10" />
               </div>

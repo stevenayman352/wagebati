@@ -56,7 +56,7 @@ async function loadTeacherStatistics(profileId: string, sessionToken: string) {
     .from("assignments")
     .select("id, title, due_at, class_id, created_at, teacher:profiles!assignments_teacher_id_fkey(full_name), classes!inner(name)")
     .eq("status", "published")
-    .order("created_at", { ascending: true });
+    .order("created_at", { ascending: false });
 
   const assignments = (assignmentRows ?? []) as unknown as AssignmentRow[];
 

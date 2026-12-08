@@ -11,6 +11,8 @@ export const metadata = {
   title: "تسجيل الدخول - واجباتي"
 };
 
+export const instant = false;
+
 export default async function LoginPage({
   searchParams
 }: {

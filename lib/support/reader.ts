@@ -78,6 +78,35 @@ export async function supportUnreadTotal(readerKey: string, accessToken: string)
 }
 
 /**
+ * Number of conversations with at least one unread message. The admin badge
+ * wants "how many people are waiting", not how many messages they sent, so it
+ * counts the per-thread rows instead of summing them. Reusing the existing
+ * aggregate RPC keeps this to one round trip and needs no new SQL function.
+ */
+export async function supportUnreadPeople(readerKey: string, accessToken: string): Promise<number> {
+  "use cache";
+  cacheTag(`support-unread:${readerKey}`);
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
+
+  const supabase = createSupabaseTokenClient(accessToken);
+
+  const { data, error } = await supabase.rpc("support_unread_counts", {
+    p_reader_key: readerKey
+  });
+
+  if (error) {
+    console.error("[support] unread people failed:", error.message);
+    return 0;
+  }
+
+  let people = 0;
+  for (const row of (data ?? []) as { unread_count: number }[]) {
+    if (Number(row.unread_count) > 0) people += 1;
+  }
+  return people;
+}
+
+/**
  * Guest unread, computed in app code against the service role.
  *
  * Guests cannot call `support_unread_counts` (it is granted to `authenticated`

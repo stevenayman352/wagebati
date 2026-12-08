@@ -1,46 +1,35 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BackButton } from "@/components/back-button";
-import { FileText, GraduationCap, ChevronUp, Link2, Pencil } from "lucide-react";
-import {
-  homeworkStudentStatuses,
-  studentHasActivity
-} from "@/lib/homework-students";
+import { FileText, Link2, Pencil } from "lucide-react";
+import { cardStatusOf, homeworkStudentStatuses } from "@/lib/homework-students";
 import { extractLinks, externalHref } from "@/lib/linkify";
-
-import { type TeacherStatusKey } from "@/lib/assignment-status";
-import { StatusPill, statusVisual } from "@/components/status-chip";
+import { isTeacherStatusKey } from "@/lib/assignment-status";
+import { manualUnreadConversationIds } from "@/lib/conversation-unread";
+import {
+  AssignmentStudentsView,
+  type AssignmentStudentRow
+} from "@/components/assignment-students-view";
 import { ConfirmCloseAssignment } from "@/components/confirm-close-assignment";
 import { ReopenAssignmentDialog } from "@/components/reopen-assignment-dialog";
 import { loadTeacherAssignmentRoster } from "@/lib/teacher-assignment-roster";
 
-const GROUPS: { label: string; dot: string; keys: TeacherStatusKey[] }[] = [
-  {
-    label: "بحاجة متابعة",
-    dot: "bg-warning",
-    keys: ["under_review", "awaiting_grading"]
-  },
-  {
-    label: "لم يسلموا بعد",
-    dot: "bg-muted-foreground",
-    keys: ["not_submitted", "overdue_not_submitted"]
-  },
-  {
-    label: "تم التقييم",
-    dot: "bg-success",
-    keys: ["graded", "completed"]
-  }
-];
-
-export default async function TeacherAssignmentPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function TeacherAssignmentPage({
+  params,
+  searchParams
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ status?: string }>;
+}) {
   const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { id } = await params;
+  const { status } = await searchParams;
 
   const isAdmin = profile.role === "admin";
 
@@ -114,15 +103,7 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
   });
 
   const rowById = new Map(rows.map((r) => [r.id, r]));
-  type StudentItem = {
-    key: string;
-    href: string;
-    name: string;
-    code: string | number;
-    grade: number | null;
-    statusKey: TeacherStatusKey;
-  };
-  const withStatus: StudentItem[] = [...entries.values()].map((entry) => {
+  const students: AssignmentStudentRow[] = [...entries.values()].map((entry) => {
     const row = entry.conversationId ? rowById.get(entry.conversationId) : undefined;
     const profile = profileByStudent.get(entry.studentId);
     return {
@@ -130,13 +111,19 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
       href: entry.conversationId
         ? `/teacher/conversations/${entry.conversationId}`
         : `/teacher/classes/${assignment.classes?.id}/students/${entry.studentId}`,
+      conversationId: entry.conversationId ?? null,
       name: row?.student?.full_name ?? profile?.full_name ?? "طالب",
       code: row?.student?.code ?? profile?.code ?? "",
       grade: row?.grades?.grade ?? null,
       statusKey: entry.statusKey
     };
   });
-  const submittedCount = [...entries.values()].filter(studentHasActivity).length;
+  const initialStatus = status && isTeacherStatusKey(status) ? cardStatusOf(status) : "all";
+  const unreadIds = await manualUnreadConversationIds(
+    createSupabaseTokenClient(accessToken),
+    profile.id,
+    students.flatMap((student) => (student.conversationId ? [student.conversationId] : []))
+  );
 
   // Confirm-close / reopen decisions stay conversation-based: they are about
   // closing or reopening the existing chat sessions, not the student list.
@@ -214,62 +201,14 @@ export default async function TeacherAssignmentPage({ params }: { params: Promis
           </div>
         </header>
 
-        <h2 className="mb-2.5 flex items-center gap-2 font-bold">
-          <GraduationCap className="size-4 text-primary" />
-          الطلاب
-          <span className="text-sm font-normal text-muted-foreground">
-            ({withStatus.length}) · سلموا {submittedCount}
-          </span>
-        </h2>
-
-        {GROUPS.map((group) => {
-          const items = withStatus.filter((c) => group.keys.includes(c.statusKey));
-          if (items.length === 0) return null;
-          return (
-            <section key={group.label} className="mb-5">
-              <div className="mb-2 flex items-center gap-2">
-                <span className={`size-2 rounded-full ${group.dot}`} />
-                <h3 className="font-bold">{group.label}</h3>
-                <span className="text-sm text-muted-foreground">({items.length})</span>
-              </div>
-              <div className="grid gap-2">
-                {items.map((c) => {
-                  const { Icon, cls } = statusVisual(c.statusKey);
-                  return (
-                    <Link
-                      key={c.key}
-                      href={c.href}
-                      className="flex items-center gap-3.5 rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-raise active:translate-y-0"
-                    >
-                      <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${cls}`}>
-                        <Icon className="size-4" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-base font-bold">{c.name}</div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">الكود: {c.code ?? ""}</div>
-                      </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        {c.grade !== null ? (
-                          <Badge className="bg-success/10 text-success">
-                            {c.grade} / {maxGrade}
-                          </Badge>
-                        ) : null}
-                        <StatusPill statusKey={c.statusKey} />
-                        <ChevronUp className="size-4 rotate-180 shrink-0 text-muted-foreground" />
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </section>
-          );
-        })}
-
-        {withStatus.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-border bg-card/50 p-8 text-center text-sm text-muted-foreground">
-            لا يوجد طلاب مرتبطون بهذا الواجب بعد.
-          </p>
-        ) : null}
+        <Suspense fallback={null}>
+          <AssignmentStudentsView
+            students={students}
+            maxGrade={maxGrade}
+            initialStatus={initialStatus}
+            initialUnreadIds={[...unreadIds]}
+          />
+        </Suspense>
       </PageShell>
       <AppNav role={profile.role} />
     </>

@@ -4,6 +4,7 @@ import { revalidatePath, updateTag } from "next/cache";
 import { getCurrentProfile } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { messageSchema, uuidFormSchema } from "@/lib/validators";
+import { MANUAL_UNREAD_SENTINEL } from "@/lib/conversation-unread";
 import { PLATFORM_MAX_BYTES, UPLOADABLE_VIDEO_MIMES } from "@/lib/file-rules";
 import { sanitizeActionErrorMessage } from "@/lib/action-error";
 import type { ActionState } from "@/lib/types";
@@ -258,6 +259,40 @@ export async function deleteMessageAction(_: ActionState, formData: FormData): P
   revalidatePath("/teacher");
   revalidatePath("/student");
   return { ok: true, message: "" };
+}
+
+export async function setConversationUnreadAction(
+  conversationId: string,
+  unread: boolean
+): Promise<void> {
+  const profile = await getCurrentProfile();
+  if (!profile) return;
+  const parsed = uuidFormSchema.safeParse({ id: conversationId });
+  if (!parsed.success) return;
+
+  const supabase = await createSupabaseServerClient();
+  // RLS answers whether this user may see the conversation at all.
+  const { data: conversation } = await supabase
+    .from("conversations")
+    .select("id")
+    .eq("id", parsed.data.id)
+    .maybeSingle();
+  if (!conversation) return;
+
+  await supabase.from("conversation_reads").upsert(
+    {
+      conversation_id: parsed.data.id,
+      user_id: profile.id,
+      last_read_at: unread ? MANUAL_UNREAD_SENTINEL : new Date().toISOString()
+    },
+    { onConflict: "conversation_id,user_id" }
+  );
+
+  updateTag(`conversations:${profile.id}`);
+  // Expire the client RSC entry for the conversation lists so going back does
+  // not replay the previous unread marker.
+  revalidatePath("/teacher/assignments/[id]", "page");
+  revalidatePath("/teacher/classes/[id]/students/[studentId]", "page");
 }
 
 export async function markConversationReadAction(formData: FormData) {

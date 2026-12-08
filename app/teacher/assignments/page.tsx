@@ -37,7 +37,12 @@ type ConversationRow = {
   closed_by: string | null;
 };
 
-async function loadTeacherAssignments(profileId: string, sessionToken: string) {
+async function loadTeacherAssignments(
+  profileId: string,
+  sessionToken: string,
+  activeOnly: boolean,
+  nowMs: number
+) {
   "use cache: private";
   cacheTag(`assignments:${profileId}`);
   cacheLife({ stale: 60 });
@@ -50,13 +55,23 @@ async function loadTeacherAssignments(profileId: string, sessionToken: string) {
   // a 1,600-row conversation read cost seconds.
   const admin = createSupabaseAdminClient();
 
-  const { data: raw, error } = await userClient
+  let query = userClient
     .from("assignments")
     .select("id, title, due_at, max_grade, status, class_id, created_at, classes!inner(name)")
     .order("created_at", { ascending: true });
+  // The status-card view can only ever show published homework that has not
+  // expired. Restricting the read here keeps drafts and the historical archive
+  // out of the conversations/submissions/grades queries below — those archive
+  // reads were what made tapping a dashboard card take seconds.
+  if (activeOnly) query = query.eq("status", "published");
+
+  const { data: raw, error } = await query;
   if (error) throw new Error(`Failed to load assignments: ${error.message}`);
 
-  const rows = (raw ?? []) as unknown as AssignmentRow[];
+  const allRows = (raw ?? []) as unknown as AssignmentRow[];
+  const rows = activeOnly
+    ? allRows.filter((a) => a.due_at === null || new Date(a.due_at).getTime() >= nowMs)
+    : allRows;
 
   // The embedded conversations(...) are gone from the assignment select:
   // embedded resources ride inside one request, so they hit the same PostgREST
@@ -153,14 +168,16 @@ export default async function TeacherAssignmentsPage({
   const { profile, accessToken } = await requireSession(["teacher", "admin"]);
   const { status } = await searchParams;
 
+  // `?status=` means the status cards sent the teacher here. Only that view can
+  // be narrowed to active homework; the plain list still needs the full archive.
+  const activeRequested = status !== undefined && isTeacherStatusKey(status);
+  // eslint-disable-next-line react-hooks/purity
+  const nowMs = Date.now();
   const { rows, conversations, enrollments, submittedIds, gradedIds, chatActivityIds } =
-    await loadTeacherAssignments(profile.id, accessToken);
+    await loadTeacherAssignments(profile.id, accessToken, activeRequested, nowMs);
   const chatActive = new Set(chatActivityIds);
   const submitted = new Set(submittedIds);
   const graded = new Set(gradedIds);
-
-  // eslint-disable-next-line react-hooks/purity
-  const nowMs = Date.now();
 
   const enrolledByClass = new Map<string, ReadonlySet<string>>();
   for (const e of enrollments) {
@@ -195,9 +212,8 @@ export default async function TeacherAssignmentsPage({
       nowMs
     });
 
-  const activeTab: TeacherStatusKey | "all" =
-    status !== undefined && status !== "all" && isTeacherStatusKey(status) ? status : "all";
-  const showActiveView = status !== undefined && (status === "all" || isTeacherStatusKey(status));
+  const showActiveView = activeRequested;
+  const activeTab: TeacherStatusKey = activeRequested ? (status as TeacherStatusKey) : "under_review";
 
   // Only the active tab renders these rows, so skip the whole computation on
   // the default view instead of building it and discarding it. `studentEntries`

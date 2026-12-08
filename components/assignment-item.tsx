@@ -34,12 +34,12 @@ export function AssignmentItem({
 }) {
   const resourceLinks = extractLinks(row.assignment?.instructions).slice(0, 2);
   return (
-    <div className="animate-slide-up group relative overflow-hidden rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-raise active:translate-y-0">
-      <Link href={href} className="absolute inset-0 rounded-[var(--radius-lg)]" aria-label={row.assignment?.title ?? "واجب"} />
+    <div className="animate-slide-up group relative overflow-hidden rounded-2xl border border-border/70 bg-card p-4 shadow-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-raise active:translate-y-0 sm:p-4.5">
+      <Link href={href} className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 focus-visible:ring-inset" aria-label={row.assignment?.title ?? "واجب"} />
       <div className="flex min-w-0 items-start gap-3.5">
         <div
           className={cn(
-            "flex size-11 shrink-0 items-center justify-center rounded-2xl border transition-transform duration-200 group-hover:scale-105 sm:size-12",
+            "flex size-11 shrink-0 items-center justify-center rounded-2xl border transition-transform duration-200 group-hover:scale-[1.03] sm:size-12",
             accent
           )}
         >
@@ -53,10 +53,13 @@ export function AssignmentItem({
             </div>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-            {row.assignment?.classes?.name ? <span className="max-w-full truncate">{row.assignment.classes.name}</span> : null}
-            {row.assignment?.classes?.name && row.assignment?.max_grade ? <span aria-hidden="true">·</span> : null}
             {row.assignment?.max_grade ? <span className="shrink-0">{row.assignment.max_grade} درجة</span> : null}
           </div>
+          {row.assignment?.instructions ? (
+            <p dir="auto" className="mt-2 whitespace-pre-line break-words text-xs leading-relaxed text-muted-foreground">
+              {row.assignment.instructions}
+            </p>
+          ) : null}
           {resourceLinks.length ? (
             <div className="relative z-10 mt-2 flex flex-wrap gap-1.5">
               {resourceLinks.map((link) => (

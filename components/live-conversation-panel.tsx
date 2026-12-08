@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -50,16 +50,23 @@ export function LiveConversationPanel({
     // thread read once on mount and whenever the conversation changes. This
     // panel used to fire a third identical Server Action for the same view.
 
-    const timer = setInterval(() => {
-      if (!disposed) setNowMs(Date.now());
-    }, 30000);
+    const dueMs = dueAt ? new Date(dueAt).getTime() : null;
+    const shouldTick = dueMs !== null && Date.now() <= dueMs;
+    const timer = shouldTick
+      ? setInterval(() => {
+          if (disposed) return;
+          const now = Date.now();
+          setNowMs(now);
+          if (dueMs !== null && now > dueMs && timer) clearInterval(timer);
+        }, 30000)
+      : null;
 
     return () => {
       disposed = true;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       void supabase.removeChannel(channel);
     };
-  }, [conversationId]);
+  }, [conversationId, dueAt]);
 
   const dueMs = dueAt ? new Date(dueAt).getTime() : null;
   const overdue = dueMs !== null && nowMs > dueMs;
@@ -73,7 +80,7 @@ export function LiveConversationPanel({
       signed={signed}
       mineId={mineId}
       disabled={disabled}
-      disabledLabel={isClosed ? undefined : "انتهى موعد هذا الواجب ولا يمكن إرسال رسائل جديدة"}
+      disabledLabel={isClosed ? undefined : "ط§ظ†طھظ‡ظ‰ ظ…ظˆط¹ط¯ ظ‡ط°ط§ ط§ظ„ظˆط§ط¬ط¨ ظˆظ„ط§ ظٹظ…ظƒظ† ط¥ط±ط³ط§ظ„ ط±ط³ط§ط¦ظ„ ط¬ط¯ظٹط¯ط©"}
       fill={fill}
       showGrade={showGrade}
       grade={grade}

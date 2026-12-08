@@ -44,9 +44,14 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
   return (
     <nav
       aria-label="التنقل السفلي"
-      className="fixed inset-x-0 bottom-0 z-40 px-4 pb-safe"
+      className="fixed inset-x-0 bottom-0 z-40 px-3 pb-safe sm:px-4"
     >
-      <div className={cn("mx-auto flex w-full max-w-full items-stretch justify-around gap-0.5 overflow-hidden rounded-[26px] border border-border/70 bg-card/95 px-1 py-1.5 shadow-raise backdrop-blur-xl sm:gap-1 sm:px-2", role === "admin" ? "max-w-3xl" : "max-w-lg md:max-w-2xl")}>
+      <div
+        className={cn(
+          "mx-auto flex w-full max-w-full items-stretch justify-around gap-1 overflow-hidden rounded-[28px] border border-border/70 bg-card/92 px-1.5 py-1.5 shadow-[0_10px_30px_-18px_oklch(0.25_0.03_258/0.45)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 sm:px-2",
+          role === "admin" ? "max-w-3xl" : "max-w-lg md:max-w-2xl"
+        )}
+      >
         {items.map((item) => {
           const active = isActive(item);
           const Icon = item.icon;
@@ -54,31 +59,24 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
             <Link
               key={`${item.href}-${item.label}`}
               href={item.href}
-              prefetch
               aria-current={active ? "page" : undefined}
-              className="group flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 transition-colors sm:px-1 md:min-h-14 md:gap-1 md:px-1.5"
+              className="group flex min-h-[3.5rem] min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 md:min-h-16"
             >
               <span
                 className={cn(
-                  "relative flex h-8 w-11 items-center justify-center rounded-2xl transition-all duration-200 md:h-9 md:w-14",
-                  active ? "bg-primary/[0.12]" : "group-hover:bg-muted"
+                  "relative flex h-9 w-12 items-center justify-center rounded-2xl transition-all duration-200 md:h-10 md:w-14",
+                  active ? "bg-primary/12 shadow-[inset_0_0_0_1px_oklch(0.5_0.2_262/0.08)]" : "group-hover:bg-muted/80"
                 )}
               >
                 <Icon
                   className={cn(
-                    "size-5 transition-all duration-200 md:size-[22px]",
+                    "size-[1.15rem] transition-colors duration-200 md:size-[1.3rem]",
                     active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
-                  )}
-                />
-                <span
-                  className={cn(
-                    "absolute -bottom-1 h-1 rounded-full bg-primary transition-all duration-200",
-                    active ? "w-4 opacity-100" : "w-0 opacity-0"
                   )}
                 />
                 {item.href === "/student/support" && supportUnread > 0 ? (
                   <span
-                    className="absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[0.6rem] font-bold leading-none text-primary-foreground ring-2 ring-card"
+                    className="absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[0.58rem] font-bold leading-none text-primary-foreground ring-2 ring-card"
                     aria-label={`${supportUnread} رسائل غير مقروءة`}
                   >
                     {supportUnread > 99 ? "99+" : supportUnread}
@@ -87,8 +85,8 @@ function AppNavContent({ role, supportUnread = 0 }: { role: "student" | "teacher
               </span>
               <span
                 className={cn(
-                  "w-full truncate px-0.5 text-center text-[0.55rem] font-semibold leading-none transition-colors duration-200 sm:text-[0.6rem] md:text-[0.68rem]",
-                  active ? "text-primary" : "text-muted-foreground"
+                  "w-full truncate px-0.5 text-center text-[0.62rem] font-semibold leading-none transition-colors duration-200 sm:text-[0.66rem] md:text-[0.72rem]",
+                  active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
                 )}
               >
                 {item.label}

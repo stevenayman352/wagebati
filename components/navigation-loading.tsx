@@ -23,9 +23,11 @@ export function NavigationLoading() {
 
   useEffect(() => {
     const handleStart = () => {
-      setLoading(true);
-      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = setTimeout(() => setLoading(false), 2000);
+      queueMicrotask(() => {
+        setLoading(true);
+        if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = setTimeout(() => setLoading(false), 2000);
+      });
     };
 
     const origPush = history.pushState;

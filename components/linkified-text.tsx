@@ -25,7 +25,7 @@ export function LinkifiedText({
             href={externalHref(part.href)}
             target="_blank"
             rel="noopener noreferrer"
-            className={cn("text-sky-500 underline underline-offset-2 break-all", linkClassName)}
+            className={cn("text-sky-500 underline underline-offset-2 break-all [overflow-wrap:anywhere]", linkClassName)}
           >
             {part.value}
           </a>

@@ -613,7 +613,7 @@ export async function reopenAssignmentAction(_: ActionState, formData: FormData)
   return { ok: true, message: `أعيد فتح الواجب وتم تفعيل ${toReopen.length} محادثة.` };
 }
 
-export async function forceCloseOverdueAction(_: ActionState): Promise<ActionState> {
+export async function forceCloseOverdueAction(): Promise<ActionState> {
   const profile = await requireRole(["admin"]);
   const admin = createSupabaseAdminClient();
   const { data, error } = await admin.rpc("close_overdue_conversations");

@@ -14,14 +14,6 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { ShieldCheck, Check, Circle } from "lucide-react";
 
-const errorMessages: Record<string, string> = {
-  too_short: "كلمة المرور يجب أن تكون 8 أحرف على الأقل",
-  mismatch: "كلمتا المرور غير متطابقتين",
-  wrong_current: "كلمة المرور الحالية غير صحيحة",
-  failed: "تعذر تغيير كلمة المرور، حاول مرة أخرى",
-  not_configured: "إعدادات النظام غير مكتملة"
-};
-
 type PasswordCheck = {
   key: string;
   labelAr: string;
@@ -87,7 +79,6 @@ export function ChangePasswordForm({
   };
 
   const handleSubmit = async (formData: FormData) => {
-    const current = String(formData.get("current") ?? "");
     const next = String(formData.get("new") ?? "");
     const confirm = String(formData.get("confirm") ?? "");
 

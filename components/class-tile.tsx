@@ -70,16 +70,16 @@ export function ClassTile({
     <Link
       href={href}
       className={cn(
-        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition-all duration-500",
+        "flex min-h-12 items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
         isActive
-          ? "border-success/45 bg-success/[0.07] shadow-[0_0_18px_-6px] shadow-success/50 hover:border-success/70 hover:bg-success/10"
-          : "border-border/70 bg-card hover:border-primary/40 hover:bg-muted/40"
+          ? "border-success/35 bg-success/[0.06] shadow-[0_0_0_1px_oklch(0.56_0.13_158/0.06)] hover:border-success/50 hover:bg-success/[0.09]"
+          : "border-border/70 bg-background/60 hover:border-primary/25 hover:bg-muted/50"
       )}
     >
-      <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
+      <span className="flex min-w-0 items-center gap-2.5 text-sm font-medium">
         <span
           className={cn(
-            "size-2 shrink-0 rounded-full transition-colors duration-500",
+            "size-2 shrink-0 rounded-full transition-colors duration-300",
             isActive ? "animate-pulse bg-success" : "bg-muted-foreground/30"
           )}
         />

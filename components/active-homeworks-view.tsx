@@ -18,25 +18,33 @@ export type ActiveHomeworkItem = {
   statusCounts: Partial<Record<TeacherStatusKey, number>>;
 };
 
-const TABS: { key: TeacherStatusKey | "all"; label: string }[] = [
-  { key: "all", label: "الكل" },
-  ...TEACHER_STATUSES.map((key) => ({ key, label: STATUS_LABEL[key] }))
-];
+const TABS: { key: TeacherStatusKey; label: string }[] = TEACHER_STATUSES.map((key) => ({
+  key,
+  label: STATUS_LABEL[key]
+}));
+
+// The dashboard's "not submitted" card folds overdue homework into it, so the
+// list reached from that card has to count both or the numbers disagree.
+function countFor(it: ActiveHomeworkItem, key: TeacherStatusKey) {
+  if (key === "not_submitted") {
+    return (it.statusCounts.not_submitted ?? 0) + (it.statusCounts.overdue_not_submitted ?? 0);
+  }
+  return it.statusCounts[key] ?? 0;
+}
 
 export function ActiveHomeworksView({
   items,
   initialTab
 }: {
   items: ActiveHomeworkItem[];
-  initialTab: TeacherStatusKey | "all";
+  initialTab: TeacherStatusKey;
 }) {
-  const [tab, setTab] = useState<TeacherStatusKey | "all">(initialTab);
+  const [tab, setTab] = useState<TeacherStatusKey>(initialTab);
   const [q, setQ] = useState("");
   const query = q.trim();
 
   const visible = useMemo(() => {
-    let list = items;
-    if (tab !== "all") list = list.filter((it) => (it.statusCounts[tab] ?? 0) > 0);
+    let list = items.filter((it) => countFor(it, tab) > 0);
     if (query) {
       const needle = query;
       list = list.filter(
@@ -47,16 +55,14 @@ export function ActiveHomeworksView({
   }, [items, tab, query]);
 
   const totalCounts = useMemo(() => {
-    const counts = new Map<TeacherStatusKey | "all", number>();
-    counts.set("all", items.length);
+    const counts = new Map<TeacherStatusKey, number>();
     for (const key of TEACHER_STATUSES) {
-      counts.set(key, items.filter((it) => (it.statusCounts[key] ?? 0) > 0).length);
+      counts.set(key, items.filter((it) => countFor(it, key) > 0).length);
     }
     return counts;
   }, [items]);
 
-  const activeCount = (it: ActiveHomeworkItem) =>
-    tab === "all" ? it.total : (it.statusCounts[tab as TeacherStatusKey] ?? 0);
+  const activeCount = (it: ActiveHomeworkItem) => countFor(it, tab);
 
   return (
     <div className="grid gap-4">
@@ -101,7 +107,10 @@ export function ActiveHomeworksView({
           {visible.map((a) => (
             <div key={a.id} className="group rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-raise">
               <div className="flex items-start gap-3.5">
-                <Link href={`/teacher/assignments/${a.id}`} className="flex min-w-0 flex-1 items-start gap-3.5">
+                <Link
+                  href={`/teacher/assignments/${a.id}?status=${tab}`}
+                  className="flex min-w-0 flex-1 items-start gap-3.5"
+                >
                   <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
                     <FileText className="size-5" />
                   </span>
@@ -110,7 +119,7 @@ export function ActiveHomeworksView({
                     <span className="block truncate text-xs text-muted-foreground">{a.className ? `فصل ${a.className}` : "بدون صف"}</span>
                     <span className="block text-xs text-muted-foreground">التسليم: {formatAppDate(a.due_at)}</span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
-                      {activeCount(a)} {tab === "all" ? "طالب" : STATUS_LABEL[tab as TeacherStatusKey]}
+                      {activeCount(a)} {STATUS_LABEL[tab]}
                     </span>
                   </div>
                 </Link>

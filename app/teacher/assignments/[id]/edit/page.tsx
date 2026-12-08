@@ -18,9 +18,8 @@ import {
 } from "@/app/actions/teacher";
 import { requireSession } from "@/lib/auth";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
-import { FileText, Paperclip, Rocket, Trash2, Info } from "lucide-react";
+import { FileText, Paperclip, Rocket, Trash2 } from "lucide-react";
 import { BackButton } from "@/components/back-button";
-import { formatAppDate } from "@/lib/dates";
 
 type Attachment = {
   id: string;

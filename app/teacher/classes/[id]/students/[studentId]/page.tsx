@@ -1,7 +1,8 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { manualUnreadConversationIds } from "@/lib/conversation-unread";
+import { UnreadConversationLink } from "@/components/unread-conversation-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageShell } from "@/components/page-shell";
@@ -61,6 +62,12 @@ export default async function TeacherStudentPage({
     assignment?: { title: string; max_grade: number; class_id?: string } | null;
   }[];
 
+  const unreadIds = await manualUnreadConversationIds(
+    supabase,
+    profile.id,
+    rows.map((row) => row.id)
+  );
+
   return (
     <>
       <PageShell>
@@ -95,9 +102,11 @@ export default async function TeacherStudentPage({
         <div className="grid gap-2">
           {rows.map((c) => {
             return (
-              <Link
+              <UnreadConversationLink
                 key={c.id}
                 href={`/teacher/conversations/${c.id}`}
+                conversationId={c.id}
+                initialUnread={unreadIds.has(c.id)}
                 className="flex items-center gap-3.5 rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-card transition-all hover:shadow-raise"
               >
                 <span
@@ -120,7 +129,7 @@ export default async function TeacherStudentPage({
                   ) : null}
                 </div>
                 <ChevronUp className="size-4 rotate-180 shrink-0 text-muted-foreground" />
-              </Link>
+              </UnreadConversationLink>
             );
           })}
           {rows.length === 0 ? (

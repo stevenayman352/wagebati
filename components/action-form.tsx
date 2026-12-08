@@ -20,10 +20,16 @@ export function ActionForm({ action, children, className, submitLabel = "حفظ"
     <form action={formAction} className={className}>
       {children}
       <Button type="submit" disabled={pending} className="w-full">
-        {pending ? "جار الحفظ..." : submitLabel}
+        {pending ? "جارٍ الحفظ..." : submitLabel}
       </Button>
       {state.message ? (
-        <p className={`text-sm ${state.ok ? "text-primary" : "text-destructive"}`}>{state.message}</p>
+        <p
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl px-3 py-2 text-sm ${state.ok ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}
+        >
+          {state.message}
+        </p>
       ) : null}
     </form>
   );

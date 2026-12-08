@@ -1,5 +1,7 @@
 import { LogoutButton } from "@/components/logout-button";
-import { AppNav } from "@/components/app-nav";import { PageShell } from "@/components/page-shell";
+import { connection } from "next/server";
+import { AppNav } from "@/components/app-nav";
+import { PageShell } from "@/components/page-shell";
 import { AssignmentItem } from "@/components/assignment-item";
 import { cacheLife, cacheTag } from "next/cache";
 import { requireSession } from "@/lib/auth";
@@ -17,6 +19,7 @@ import {
   type StudentStatusKey
 } from "@/lib/assignment-status";
 import { Home, Mail, Hash } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 type Row = {
   id: string;
@@ -111,6 +114,7 @@ export default async function StudentPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const { profile, accessToken } = await requireSession(["student"]);
+  await connection();
   const { tab } = await searchParams;
 
   if (tab === "account") {
@@ -219,41 +223,40 @@ export default async function StudentPage({
     <NotificationGate>
       <>
         <PageShell wide>
-          {/* Header */}
-          <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex size-11 items-center justify-center rounded-full bg-primary/12 text-lg font-extrabold text-primary">
+          <header className="mb-7 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex items-center gap-3.5">
+              <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-lg font-extrabold text-primary ring-1 ring-primary/10">
                 {profile.full_name?.charAt(0) ?? "و"}
               </div>
-              <div>
-                <h1 className="font-amiri text-2xl font-bold leading-tight">أهلًا {firstName}</h1>
-                <p className="text-sm text-muted-foreground">احفظ وسمع كوس يا بطل</p>
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium text-muted-foreground">صفحة الطالب</p>
+                <h1 className="font-amiri text-[2rem] font-bold leading-tight sm:text-4xl">أهلًا {firstName}</h1>
+                <p className="text-sm text-muted-foreground">تابع واجباتك من هنا خطوة بخطوة.</p>
               </div>
             </div>
           </header>
 
-          {/* Action-oriented summary */}
-          <section className="relative mb-6 overflow-hidden rounded-[var(--radius-lg)] bg-primary p-5 text-primary-foreground shadow-raise">
-            <div aria-hidden className="pointer-events-none absolute -start-8 -top-10 size-40 rounded-full bg-white/10 blur-2xl" />
-            <div aria-hidden className="pointer-events-none absolute -end-10 -bottom-14 size-48 rounded-full bg-cyan/20 blur-2xl" />
+          <section className="relative mb-8 overflow-hidden rounded-3xl border border-primary/20 bg-primary p-5 text-primary-foreground shadow-raise sm:p-6">
+            <div aria-hidden className="pointer-events-none absolute -start-10 -top-10 size-44 rounded-full bg-white/10 blur-2xl" />
+            <div aria-hidden className="pointer-events-none absolute -end-10 -bottom-16 size-52 rounded-full bg-cyan/20 blur-3xl" />
             <div className="relative">
-              <p className="text-lg font-extrabold leading-snug">
-                {actionables === 0
-                  ? "كل واجباتك تمام ، برافو"
-                  : `عندك ${actionables} واجب محتاج منك شغل`}
-              </p>
-              <p className="mt-0.5 text-xs text-primary-foreground/80">
-                اضغط على الواجب للدخول عليه وتصليح المطلوب
-              </p>
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="max-w-xl">
+                <p className="text-[1.35rem] font-extrabold leading-snug sm:text-2xl">
+                  {actionables === 0 ? "كل واجباتك تمام. أحسنت." : `لديك ${actionables} واجب يحتاج منك متابعة`}
+                </p>
+                <p className="mt-1.5 text-sm text-primary-foreground/82">
+                  افتح الواجب لمراجعة المطلوب وإرسال ما عليك.
+                </p>
+              </div>
+              <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 {groups.slice(0, 4).map((g) => (
                   <a
                     key={g.key}
                     href={`#${g.key}`}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-white/10 px-3 py-2.5 ring-1 ring-white/15 backdrop-blur-sm transition-colors hover:bg-white/20"
+                    className="flex items-center justify-between gap-2 rounded-2xl bg-white/10 px-3.5 py-3 ring-1 ring-white/15 backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-white/16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                   >
                     <span className="text-sm font-semibold">{STATUS_TITLES[g.key]}</span>
-                    <span className="inline-flex min-w-6 items-center justify-center rounded-full bg-white px-1.5 py-0.5 text-xs font-bold text-primary">
+                    <span className="inline-flex min-w-7 items-center justify-center rounded-full bg-white px-2 py-1 text-xs font-bold text-primary shadow-sm">
                       {g.rows.length}
                     </span>
                   </a>
@@ -262,16 +265,15 @@ export default async function StudentPage({
             </div>
           </section>
 
-          {/* Grouped assignment lists */}
           {groups.map((g) =>
             g.rows.length === 0 ? null : (
-              <section key={g.key} id={g.key} className="mb-6 scroll-mt-4">
-                <div className="mb-2.5 flex items-center gap-2">
-                  <span className={`size-2 rounded-full ${g.accent.split(" ")[0]}`} style={{ background: "currentColor" }} />
+              <section key={g.key} id={g.key} className="mb-7 scroll-mt-6">
+                <div className="mb-3 flex items-center gap-2.5">
+                  <span className={cn("size-2.5 rounded-full", g.accent.split(" ")[0])} style={{ background: "currentColor" }} />
                   <h2 className="text-[var(--text-h2)] font-bold">{STATUS_TITLES[g.key]}</h2>
-                  <span className="text-sm text-muted-foreground">({g.rows.length})</span>
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">{g.rows.length}</span>
                 </div>
-                <div className="grid gap-2.5">
+                <div className="grid gap-3">
                   {g.rows.map((r) => (
                     <AssignmentItem key={r.id} href={`/student/assignments/${r.id}`} row={r} accent={g.accent} statusKey={g.key} />
                   ))}
@@ -281,10 +283,12 @@ export default async function StudentPage({
           )}
 
           {rows.length === 0 ? (
-            <div className="rounded-[var(--radius-lg)] border border-dashed border-border bg-card/50 p-10 text-center">
-              <Home className="mx-auto mb-3 size-10 text-primary/40" />
-              <p className="font-semibold text-foreground">مفيش واجبات محتاجة منك حاجة دلوقتي 🎉</p>
-              <p className="mt-1 text-sm text-muted-foreground">حس تلاقي الواجبات هنا أول ما ينزلونها.</p>
+            <div className="rounded-2xl border border-dashed border-border bg-muted/20 p-10 text-center">
+              <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/10">
+                <Home className="size-7" />
+              </div>
+              <p className="text-base font-bold text-foreground">لا توجد واجبات تحتاج منك شيء الآن</p>
+              <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">ستظهر الواجبات هنا فور نشرها من المدرس.</p>
             </div>
           ) : null}
         </PageShell>

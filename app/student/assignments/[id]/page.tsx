@@ -11,9 +11,15 @@ import { formatDueDate } from "@/components/due-date-card";
 import { computeAssignmentStatus, type StudentStatusKey } from "@/lib/assignment-status";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import { StatusPill } from "@/components/status-chip";
-import { Paperclip, ChevronDown, CalendarDays, Link2 } from "lucide-react";
+import { Paperclip, CalendarDays, Link2 } from "lucide-react";
 import { extractLinks, externalHref } from "@/lib/linkify";
 import { LinkifiedText } from "@/components/linkified-text";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger
+} from "@/components/ui/dialog";
 
 type SubmissionImage = {
   id: string;
@@ -180,7 +186,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
       <LiveGradeRefresh conversationId={id} />
       {/* Chat-first full-height layout */}
       <div className="relative flex h-dvh flex-col overflow-hidden">
-        <header className="z-30 flex flex-col gap-3 border-b border-border/60 bg-card/95 px-4 pt-3.5 pb-3 shadow-sm backdrop-blur-xl md:px-6">
+        <header className="z-30 flex flex-col gap-3 border-b border-border/60 bg-card px-4 pt-3.5 pb-3 shadow-sm md:px-6">
           <div className="mx-auto flex w-full max-w-5xl items-center gap-3">
             <BackButton fallbackHref="/student" />
             <div className="min-w-0 flex-1">
@@ -199,14 +205,22 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
 
           {conv.assignment?.instructions ? (
             <div className="mx-auto flex w-full max-w-5xl items-center gap-2">
-              <details className="group">
-                <summary className="inline-flex list-none cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-3 py-1 text-xs font-bold text-muted-foreground transition-colors [&::-webkit-details-marker]:hidden">
-                  <Paperclip className="size-3.5" />
-                  التعليمات
-                  <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
-                </summary>
-                <div className="fixed inset-x-3 top-1/2 z-50 max-h-[80dvh] -translate-y-1/2 overflow-y-auto rounded-[var(--radius-lg)] border border-border/70 bg-card p-4 shadow-xl sm:inset-x-auto sm:left-1/2 sm:w-[min(48rem,calc(100vw-3rem))] sm:-translate-x-1/2">
-                  <p className="whitespace-pre-wrap text-[0.95rem] leading-relaxed text-foreground/90">
+              <Dialog>
+                <DialogTrigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex list-none cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-3 py-1 text-xs font-bold text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+                  >
+                    <Paperclip className="size-3.5" />
+                    التعليمات
+                  </button>
+                </DialogTrigger>
+                <DialogContent
+                  dir="rtl"
+                  className="inset-x-4 left-4 right-4 max-h-[85dvh] w-auto max-w-[calc(100vw-2rem)] translate-x-0 overflow-x-hidden overflow-y-auto overscroll-contain break-words p-5 sm:left-1/2 sm:right-auto sm:w-full sm:max-w-2xl sm:-translate-x-1/2"
+                >
+                  <DialogTitle className="pe-8 text-right text-base font-bold">التعليمات</DialogTitle>
+                  <p dir="auto" className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.95rem] leading-relaxed text-foreground/90">
                     <LinkifiedText text={conv.assignment.instructions ?? ""} returnTo={returnTo} />
                   </p>
                   {resourceLinks.length ? (
@@ -222,7 +236,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
                             className="flex items-center gap-2 rounded-lg border border-sky-200/70 bg-sky-50 px-3 py-2 text-sm font-medium text-sky-600 underline underline-offset-2"
                           >
                             <Link2 className="size-4 shrink-0" />
-                            <span dir="ltr" className="min-w-0 truncate">{href}</span>
+                            <span dir="ltr" className="min-w-0 break-all [overflow-wrap:anywhere]">{href}</span>
                           </a>
                         ))}
                       </div>
@@ -263,8 +277,8 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
                       </div>
                     </div>
                   ) : null}
-                </div>
-              </details>
+                </DialogContent>
+              </Dialog>
             </div>
           ) : null}
         </header>

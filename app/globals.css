@@ -6,37 +6,37 @@
 :root {
   color-scheme: light;
 
-  --background: oklch(0.985 0.004 240);          /* warm white canvas */
-  --foreground: oklch(0.22 0.03 258);            /* deep navy-ink text */
+  --background: oklch(0.982 0.005 245);
+  --foreground: oklch(0.23 0.03 258);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.03 258);
+  --card-foreground: oklch(0.23 0.03 258);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.22 0.03 258);
+  --popover-foreground: oklch(0.23 0.03 258);
 
   /* Primary brand — confident deep blue */
   --primary: oklch(0.5 0.2 262);
   --primary-foreground: oklch(0.99 0.005 240);
 
-  --secondary: oklch(0.955 0.012 255);
-  --secondary-foreground: oklch(0.42 0.08 260);
+  --secondary: oklch(0.958 0.012 255);
+  --secondary-foreground: oklch(0.38 0.08 260);
 
-  --muted: oklch(0.965 0.008 250);
-  --muted-foreground: oklch(0.55 0.025 258);
+  --muted: oklch(0.964 0.008 250);
+  --muted-foreground: oklch(0.52 0.025 258);
 
-  --accent: oklch(0.945 0.025 215);              /* soft cyan for accents */
-  --accent-foreground: oklch(0.45 0.11 258);
+  --accent: oklch(0.948 0.022 220);
+  --accent-foreground: oklch(0.42 0.1 258);
 
-  --destructive: oklch(0.55 0.19 22);
-  --success: oklch(0.55 0.13 158);               /* green reserved for success */
+  --destructive: oklch(0.56 0.19 22);
+  --success: oklch(0.56 0.13 158);
   --success-foreground: oklch(1 0 0);
-  --warning: oklch(0.7 0.13 78);
+  --warning: oklch(0.72 0.13 78);
   --warning-foreground: oklch(0.32 0.06 65);
 
-  --border: oklch(0.925 0.007 250);
-  --input: oklch(0.905 0.01 250);
+  --border: oklch(0.915 0.008 250);
+  --input: oklch(0.9 0.01 250);
   --ring: oklch(0.5 0.2 262);
 
-  /* Subtle gold & cyan brand accents (never overpower the blue) */
+  /* Subtle gold & cyan brand accents */
   --gold: oklch(0.72 0.12 80);
   --cyan: oklch(0.68 0.1 215);
 
@@ -49,13 +49,13 @@
   --radius: 1rem;
 
   /* Refined, cool-tinted shadow system */
-  --shadow-card: 0 1px 2px 0 oklch(0.25 0.03 258 / 0.04), 0 1px 3px 0 oklch(0.25 0.03 258 / 0.06);
-  --shadow-raise: 0 2px 6px -1px oklch(0.25 0.03 258 / 0.08), 0 6px 18px -2px oklch(0.25 0.03 258 / 0.1);
+  --shadow-card: 0 1px 2px oklch(0.25 0.03 258 / 0.04), 0 6px 16px -8px oklch(0.25 0.03 258 / 0.1);
+  --shadow-raise: 0 8px 24px -10px oklch(0.25 0.03 258 / 0.16), 0 2px 6px -2px oklch(0.25 0.03 258 / 0.08);
 
   /* Typography scale */
-  --text-display: clamp(1.9rem, 6vw, 2.6rem);
-  --text-h1: clamp(1.4rem, 4vw, 1.75rem);
-  --text-h2: clamp(1.15rem, 3vw, 1.3rem);
+  --text-display: clamp(1.9rem, 5.5vw, 2.75rem);
+  --text-h1: clamp(1.45rem, 4vw, 1.85rem);
+  --text-h2: clamp(1.1rem, 2.8vw, 1.3rem);
   --text-h3: 1.05rem;
 
   /* Fixed composer + bottom nav heights (mobile docked nav ~72px) */
@@ -133,18 +133,24 @@
     @apply font-sans;
   }
 
-  /* Refined heading hierarchy (Arabic-first), not everything bold */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
   h1 {
     font-weight: 800;
     letter-spacing: -0.01em;
   }
 
-  button {
+  button,
+  [role="button"] {
     -webkit-tap-highlight-color: transparent;
   }
 
   ::selection {
-    background: oklch(0.5 0.2 262 / 0.2);
+    background: oklch(0.5 0.2 262 / 0.18);
   }
 }
 
@@ -262,7 +268,7 @@ body {
 /* Slim, unobtrusive scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: oklch(0.87 0.01 250) transparent;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
 }
 
 /* Bottom navigation safe-area for iOS standalone */

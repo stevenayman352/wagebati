@@ -11,7 +11,7 @@ import { ImportAccountsForm } from "@/components/import-accounts-form";
 import { requireSession } from "@/lib/auth";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { cacheLife, cacheTag } from "next/cache";
-import { UserPlus, FolderKanban, FileSpreadsheet } from "lucide-react";
+import { UserPlus, FolderKanban, FileSpreadsheet, GraduationCap, Users } from "lucide-react";
 
 async function loadAdminHome(profileId: string, sessionToken: string) {
   "use cache";
@@ -20,22 +20,26 @@ async function loadAdminHome(profileId: string, sessionToken: string) {
 
   const supabase = createSupabaseTokenClient(sessionToken);
 
-  const [classesRes] = await Promise.all([
+  const [classesRes, classesCountRes, studentsCountRes] = await Promise.all([
     supabase
       .from("classes")
       .select("id, name, grade_label")
-      .order("created_at", { ascending: false })
+      .order("created_at", { ascending: false }),
+    supabase.from("classes").select("id", { count: "exact", head: true }),
+    supabase.from("profiles").select("id", { count: "exact", head: true }).eq("role", "student").is("deleted_at", null)
   ]);
 
   return {
-    classes: (classesRes.data ?? []).map((c) => ({ id: c.id as string, name: c.name as string }))
+    classes: (classesRes.data ?? []).map((c) => ({ id: c.id as string, name: c.name as string })),
+    classCount: classesCountRes.count ?? 0,
+    studentCount: studentsCountRes.count ?? 0
   };
 }
 
 export default async function AdminHomePage() {
   const { profile, accessToken } = await requireSession(["admin"]);
 
-  const { classes } = await loadAdminHome(profile.id, accessToken);
+  const { classes, classCount, studentCount } = await loadAdminHome(profile.id, accessToken);
 
   return (
     <AdminLayout
@@ -44,6 +48,34 @@ export default async function AdminHomePage() {
       subtitle="الرئيسية"
     >
       <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+
+        <div className="grid gap-4 sm:grid-cols-2 lg:col-span-2">
+          <section className="rounded-2xl border border-border/70 bg-card p-5 shadow-card">
+            <div className="flex items-center gap-4">
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/10">
+                <GraduationCap className="size-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-muted-foreground">الفصول</p>
+                <p className="mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight">{classCount}</p>
+                <p className="mt-1.5 text-xs text-muted-foreground">إجمالي الفصول في المنصة</p>
+              </div>
+            </div>
+          </section>
+          <section className="rounded-2xl border border-border/70 bg-card p-5 shadow-card">
+            <div className="flex items-center gap-4">
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/10">
+                <Users className="size-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-muted-foreground">الطلاب</p>
+                <p className="mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight">{studentCount}</p>
+                <p className="mt-1.5 text-xs text-muted-foreground">إجمالي الطلاب المسجلين</p>
+              </div>
+            </div>
+          </section>
+        </div>
+
         <AdminSection icon={UserPlus} title="حساب جديد" subtitle="أنشئ حسابًا واربطه بصفه مباشرة.">
           <ActionForm action={createAccountAction} className="grid gap-3.5" submitLabel="إنشاء الحساب">
             <div className="grid gap-1.5">
