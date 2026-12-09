@@ -13,6 +13,14 @@ function translateUploadError(raw: string): string {
   if (lower.includes("size") || lower.includes("too large") || lower.includes("exceeds") || lower.includes("limit")) {
     return "حجم الملف أكبر من الحد المسموح.";
   }
+  if (
+    (lower.includes("exp") && lower.includes("claim")) ||
+    lower.includes("jwt expired") ||
+    (lower.includes("jwt") && lower.includes("expired")) ||
+    lower.includes("timestamp check failed")
+  ) {
+    return "انتهت الجلسة. حدّث الصفحة ثم أعد المحاولة.";
+  }
   if (lower.includes("permission") || lower.includes("policy") || lower.includes("forbidden") || lower.includes("access")) {
     return "غير مصرح لك برفع هذا الملف.";
   }
@@ -108,8 +116,14 @@ export function uploadWithProgress(
     async () => {
       const supabase = createSupabaseBrowserClient();
       const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (!token) throw new Error("غير مسجل الدخول.");
+      let session = data.session;
+      const expiresAt = session?.expires_at ? session.expires_at * 1000 : 0;
+      if (!session?.access_token || expiresAt <= Date.now() + 30_000) {
+        const refreshed = await supabase.auth.refreshSession();
+        session = refreshed.data.session ?? session;
+      }
+      const token = session?.access_token;
+      if (!token) throw new Error("انتهت الجلسة. حدّث الصفحة ثم سجّل الدخول مرة أخرى.");
       return {
         __url: `${host}/storage/v1/object/${opts.bucket}/${path}`,
         apikey: anon,

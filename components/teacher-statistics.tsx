@@ -221,13 +221,13 @@ export function TeacherStatistics({
                       : "border-border/70 bg-card text-foreground hover:border-primary/40 hover:shadow-card"
                 )}
               >
-                <span className="flex max-w-44 items-center gap-1.5">
+                <span className="flex max-w-44 items-start gap-1.5">
                   {ended && (
                     <span
-                      className={cn("size-1.5 shrink-0 rounded-full", isActive ? "bg-white" : "bg-destructive")}
+                      className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", isActive ? "bg-white" : "bg-destructive")}
                     />
                   )}
-                  <span className="truncate text-sm font-bold">{h.title}</span>
+                  <span className="whitespace-normal break-words [overflow-wrap:anywhere] text-sm font-bold">{h.title}</span>
                 </span>
                 <span
                   className={cn(
@@ -283,7 +283,7 @@ export function TeacherStatistics({
             className="flex flex-wrap items-center justify-between gap-3"
           >
             <div className="min-w-0">
-              <h2 className="truncate font-amiri text-2xl font-bold">{selected.title}</h2>
+              <h2 className="whitespace-normal break-words [overflow-wrap:anywhere] font-amiri text-2xl font-bold">{selected.title}</h2>
               <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 font-semibold">
                   <School className="size-3.5 text-primary" />
