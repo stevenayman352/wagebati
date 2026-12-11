@@ -21,15 +21,20 @@ export type AssignmentStatusInput = {
   closedBy?: string | null;
   hasGrade?: boolean;
   hasSubmission?: boolean;
-  hasStudentMessage?: boolean;
+  /**
+   * A student video or voice message in the chat. Those two kinds are the
+   * homework submission; text and images are conversation only and must not
+   * move a homework into under_review / awaiting_grading.
+   */
+  hasStudentMedia?: boolean;
   dueAt?: string | null;
   nowMs: number;
 };
 
 export function conversationHasActivity(
-  input: Pick<AssignmentStatusInput, "hasGrade" | "hasSubmission" | "hasStudentMessage">
+  input: Pick<AssignmentStatusInput, "hasGrade" | "hasSubmission" | "hasStudentMedia">
 ): boolean {
-  return Boolean(input.hasGrade || input.hasSubmission || input.hasStudentMessage);
+  return Boolean(input.hasGrade || input.hasSubmission || input.hasStudentMedia);
 }
 
 export function computeAssignmentStatus(

@@ -19,10 +19,10 @@ function student(input: Partial<AssignmentStatusInput>): AssignmentStatusInput {
 
 describe("conversationHasActivity", () => {
   it("is true when any evidence exists", () => {
-    expect(conversationHasActivity({ hasStudentMessage: true })).toBe(true);
+    expect(conversationHasActivity({ hasStudentMedia: true })).toBe(true);
     expect(conversationHasActivity({ hasSubmission: true, hasGrade: false })).toBe(true);
     expect(conversationHasActivity({ hasGrade: true })).toBe(true);
-    expect(conversationHasActivity({ hasSubmission: false, hasStudentMessage: false })).toBe(false);
+    expect(conversationHasActivity({ hasSubmission: false, hasStudentMedia: false })).toBe(false);
   });
 });
 
@@ -33,7 +33,7 @@ describe("computeAssignmentStatus (teacher)", () => {
 
   it("before due, activity -> under_review", () => {
     expect(
-      computeAssignmentStatus(teacher({ dueAt: FUTURE, hasStudentMessage: true }))
+      computeAssignmentStatus(teacher({ dueAt: FUTURE, hasStudentMedia: true }))
     ).toBe("under_review");
   });
 
@@ -86,7 +86,7 @@ describe("computeAssignmentStatus (student)", () => {
 
   it("before due, activity -> under_review", () => {
     expect(
-      computeAssignmentStatus(student({ dueAt: FUTURE, hasStudentMessage: true }))
+      computeAssignmentStatus(student({ dueAt: FUTURE, hasStudentMedia: true }))
     ).toBe("under_review");
   });
 
@@ -109,7 +109,7 @@ describe("computeAssignmentStatus (student)", () => {
   it("auto-closed (closed_by null) with activity -> submitted", () => {
     expect(
       computeAssignmentStatus(
-        student({ status: "closed", closedBy: null, hasStudentMessage: true, dueAt: PAST })
+        student({ status: "closed", closedBy: null, hasStudentMedia: true, dueAt: PAST })
       )
     ).toBe("submitted");
   });

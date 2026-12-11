@@ -28,7 +28,8 @@ export type StudentHomeworkConversation = {
   closed_by?: string | null;
   hasGrade?: boolean;
   hasSubmission?: boolean;
-  hasStudentMessage?: boolean;
+  /** Student video or voice message; text and images do not count. */
+  hasStudentMedia?: boolean;
 };
 
 export type HomeworkStudentEntry = {
@@ -62,7 +63,7 @@ export function homeworkStudentStatuses(input: HomeworkStudentCountInput): Map<s
     closedBy: null,
     hasGrade: false,
     hasSubmission: false,
-    hasStudentMessage: false,
+    hasStudentMedia: false,
     dueAt: input.dueAt,
     nowMs: input.nowMs
   }) as TeacherStatusKey;
@@ -79,7 +80,7 @@ export function homeworkStudentStatuses(input: HomeworkStudentCountInput): Map<s
         closedBy: conversation.closed_by ?? null,
         hasGrade: Boolean(conversation.hasGrade),
         hasSubmission: Boolean(conversation.hasSubmission),
-        hasStudentMessage: Boolean(conversation.hasStudentMessage),
+        hasStudentMedia: Boolean(conversation.hasStudentMedia),
         dueAt: input.dueAt,
         nowMs: input.nowMs
       }) as TeacherStatusKey,
@@ -109,9 +110,9 @@ export function statusTotals(
 }
 
 /**
- * Students who have handed anything in (a grade, a submission or at least a
- * message). The other two statuses ("لم يسلم بعد" / "لم يتم تسليم الواجب")
- * are the complement.
+ * Students who have handed anything in (a grade, a legacy submission, or a
+ * student video/voice message). The other two statuses ("لم يسلم بعد" /
+ * "لم يتم تسليم الواجب") are the complement.
  */
 export function studentHasActivity(entry: HomeworkStudentEntry): boolean {
   return !["not_submitted", "overdue_not_submitted"].includes(entry.statusKey);

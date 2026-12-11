@@ -7,6 +7,12 @@ import { messageSchema, uuidFormSchema } from "@/lib/validators";
 import { MANUAL_UNREAD_SENTINEL } from "@/lib/conversation-unread";
 import { PLATFORM_MAX_BYTES, UPLOADABLE_VIDEO_MIMES } from "@/lib/file-rules";
 import { sanitizeActionErrorMessage } from "@/lib/action-error";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  buildStudentSubmissionName,
+  buildStudentSubmissionStoragePath,
+  submissionExtension
+} from "@/lib/student-submission";
 import type { ActionState } from "@/lib/types";
 
 type AccessContext =
@@ -45,6 +51,66 @@ async function validateReplyTarget(
     .eq("conversation_id", conversationId)
     .maybeSingle();
   if (!data) return "الرسالة التي تريد الرد عليها غير متاحة.";
+  return null;
+}
+
+/**
+ * Renames a student's just-uploaded video/voice object from its temporary UUID
+ * name to the student's code. The `message-media/{conversationId}/` prefix is
+ * kept because the storage RLS policy parses it.
+ *
+ * Returns null when the caller should keep the original path (teacher/admin
+ * sender, malformed path, unsupported extension, or a failed move) — sending
+ * the message still succeeds, it just is not code-named.
+ */
+async function renameStudentSubmission(input: {
+  conversationId: string;
+  studentId: string;
+  code: string;
+  storagePath: string;
+  fileName: string | null | undefined;
+  mimeType: string;
+}): Promise<{
+  storagePath: string;
+  fileName: string;
+  restore: () => Promise<void>;
+} | null> {
+  const prefix = `message-media/${input.conversationId}/`;
+  if (!input.storagePath.startsWith(prefix)) return null;
+  if (input.code.trim() === "") return null;
+  const extension = submissionExtension(input.fileName, input.mimeType);
+  if (!extension) return null;
+
+  const admin = createSupabaseAdminClient();
+  const bucket = admin.storage.from("message-media");
+
+  // A collision (another file already sits on the derived name) or a transient
+  // storage error both retry with a fresh number; gaps in the sequence are
+  // allowed, reusing a name is not.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { data: number, error } = await admin.rpc("next_student_submission_number", {
+      p_student: input.studentId
+    });
+    if (error || typeof number !== "number") return null;
+
+    const fileName = `${buildStudentSubmissionName(input.code, number)}.${extension}`;
+    const storagePath = buildStudentSubmissionStoragePath(
+      input.conversationId,
+      input.code,
+      number,
+      extension
+    );
+    const { error: moveError } = await bucket.move(input.storagePath, storagePath);
+    if (!moveError) {
+      return {
+        storagePath,
+        fileName,
+        restore: async () => {
+          await bucket.move(storagePath, input.storagePath);
+        }
+      };
+    }
+  }
   return null;
 }
 
@@ -94,10 +160,13 @@ export async function sendImageMessageAction(state: ActionState, formData: FormD
     fileName: formData.get("fileName"),
     mimeType: formData.get("mimeType"),
     fileSize: formData.get("fileSize"),
+    originalFileSize: formData.get("originalFileSize"),
+    compressionStatus: formData.get("compressionStatus"),
     replyToMessageId: formData.get("replyToMessageId") || null
   });
   if (!parsed.success) return { ok: false, message: "صورة غير صالحة (JPG/PNG/WebP حتى 10MB)." };
   if (parsed.data.kind !== "image") return { ok: false, message: "نوع رسالة غير صالح." };
+  if (!parsed.data.storagePath) return { ok: false, message: "صورة غير صالحة (JPG/PNG/WebP حتى 10MB)." };
 
   const ctx = await conversationAccess(parsed.data.conversationId);
   if (!ctx.ok) return { ok: false, message: ctx.error };
@@ -141,9 +210,13 @@ export async function sendVideoMessageAction(state: ActionState, formData: FormD
     fileName: formData.get("fileName"),
     mimeType: formData.get("mimeType"),
     fileSize: formData.get("fileSize"),
+    originalFileSize: formData.get("originalFileSize"),
+    compressionStatus: formData.get("compressionStatus"),
     replyToMessageId: formData.get("replyToMessageId") || null
   });
-  if (!parsed.success || parsed.data.kind !== "video" || !parsed.data.mimeType) return { ok: false, message: "فيديو غير صالح." };
+  if (!parsed.success || parsed.data.kind !== "video" || !parsed.data.mimeType || !parsed.data.storagePath) {
+    return { ok: false, message: "فيديو غير صالح." };
+  }
   if (!(UPLOADABLE_VIDEO_MIMES as readonly string[]).includes(parsed.data.mimeType)) {
     return { ok: false, message: "تعذر حفظ الفيديو. أعد المحاولة." };
   }
@@ -154,14 +227,26 @@ export async function sendVideoMessageAction(state: ActionState, formData: FormD
   const replyError = await validateReplyTarget(ctx.supabase, parsed.data.conversationId, parsed.data.replyToMessageId);
   if (replyError) return { ok: false, message: replyError };
 
+  const renamed =
+    ctx.profile.role === "student"
+      ? await renameStudentSubmission({
+          conversationId: parsed.data.conversationId,
+          studentId: ctx.profile.id,
+          code: ctx.profile.code,
+          storagePath: parsed.data.storagePath,
+          fileName: parsed.data.fileName,
+          mimeType: parsed.data.mimeType
+        })
+      : null;
+
   const { error } = await ctx.supabase.from("messages").insert({
     conversation_id: parsed.data.conversationId,
     sender_id: ctx.profile.id,
     sender_role: ctx.profile.role,
     kind: "video",
     body: "",
-    storage_path: parsed.data.storagePath,
-    file_name: parsed.data.fileName,
+    storage_path: renamed?.storagePath ?? parsed.data.storagePath,
+    file_name: renamed?.fileName ?? parsed.data.fileName,
     mime_type: parsed.data.mimeType,
     file_size: parsed.data.fileSize,
     original_file_size: parsed.data.originalFileSize ?? parsed.data.fileSize ?? null,
@@ -170,6 +255,7 @@ export async function sendVideoMessageAction(state: ActionState, formData: FormD
   });
 
   if (error) {
+    await renamed?.restore();
     return {
       ok: false,
       message: error.message.includes("can_post_message")
@@ -191,10 +277,13 @@ export async function sendVoiceMessageAction(state: ActionState, formData: FormD
     fileName: formData.get("fileName"),
     mimeType: formData.get("mimeType"),
     fileSize: formData.get("fileSize"),
+    originalFileSize: formData.get("originalFileSize"),
     durationSeconds: formData.get("durationSeconds"),
     replyToMessageId: formData.get("replyToMessageId") || null
   });
-  if (!parsed.success || parsed.data.kind !== "voice") return { ok: false, message: "تسجيل صوتي غير صالح." };
+  if (!parsed.success || parsed.data.kind !== "voice" || !parsed.data.storagePath) {
+    return { ok: false, message: "تسجيل صوتي غير صالح." };
+  }
   if (parsed.data.mimeType !== "audio/mpeg") return { ok: false, message: "التسجيل يجب أن يكون MP3." };
   if ((parsed.data.fileSize ?? 0) > 10485760) return { ok: false, message: "التسجيل أكبر من 10MB." };
 
@@ -203,14 +292,26 @@ export async function sendVoiceMessageAction(state: ActionState, formData: FormD
   const replyError = await validateReplyTarget(ctx.supabase, parsed.data.conversationId, parsed.data.replyToMessageId);
   if (replyError) return { ok: false, message: replyError };
 
+  const renamed =
+    ctx.profile.role === "student"
+      ? await renameStudentSubmission({
+          conversationId: parsed.data.conversationId,
+          studentId: ctx.profile.id,
+          code: ctx.profile.code,
+          storagePath: parsed.data.storagePath,
+          fileName: parsed.data.fileName,
+          mimeType: parsed.data.mimeType
+        })
+      : null;
+
   const { error } = await ctx.supabase.from("messages").insert({
     conversation_id: parsed.data.conversationId,
     sender_id: ctx.profile.id,
     sender_role: ctx.profile.role,
     kind: "voice",
     body: "",
-    storage_path: parsed.data.storagePath,
-    file_name: parsed.data.fileName,
+    storage_path: renamed?.storagePath ?? parsed.data.storagePath,
+    file_name: renamed?.fileName ?? parsed.data.fileName,
     mime_type: parsed.data.mimeType,
     file_size: parsed.data.fileSize,
     original_file_size: parsed.data.originalFileSize ?? parsed.data.fileSize ?? null,
@@ -220,6 +321,7 @@ export async function sendVoiceMessageAction(state: ActionState, formData: FormD
   });
 
   if (error) {
+    await renamed?.restore();
     return {
       ok: false,
       message: error.message.includes("can_post_message")

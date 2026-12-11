@@ -58,7 +58,7 @@ export default async function TeacherAssignmentPage({
     await taughtClassIdsPromise?.catch(() => []);
     notFound();
   }
-  const { assignment, rows, enrollments, submittedConversationIds, chatActivityIds } = loaded;
+  const { assignment, rows, enrollments, submittedConversationIds, mediaActivityIds } = loaded;
 
   if (!isAdmin) {
     const classId = assignment.classes?.id;
@@ -67,7 +67,7 @@ export default async function TeacherAssignmentPage({
   }
 
   const hasSubmission = new Set(submittedConversationIds);
-  const chatActive = new Set(chatActivityIds);
+  const mediaActive = new Set(mediaActivityIds);
 
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
@@ -96,7 +96,7 @@ export default async function TeacherAssignmentPage({
       closed_by: r.closed_by,
       hasGrade: r.grades?.grade !== undefined && r.grades?.grade !== null,
       hasSubmission: hasSubmission.has(r.id) || (r.submissions?.[0]?.count ?? 0) > 0,
-      hasStudentMessage: chatActive.has(r.id)
+      hasStudentMedia: mediaActive.has(r.id)
     })),
     dueAt: assignment.due_at,
     nowMs

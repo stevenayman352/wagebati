@@ -19,7 +19,7 @@ import { InstructionsWithLinks } from "@/components/instructions-with-links";
 import { requireSession } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { fetchStudentMediaSubmissions } from "@/lib/assignment-activity";
 import {
   cardStatusCounts,
   homeworkStudentStatuses,
@@ -198,7 +198,7 @@ async function loadTeacherDashboard(profileId: string, sessionToken: string, now
       return Boolean(classId && enrolledByClass.get(classId)?.has(c.student_id));
     })
     .map((c) => c.id);
-  const chatActive = await fetchStudentChatActivity(admin, scanIds);
+  const mediaActive = await fetchStudentMediaSubmissions(admin, scanIds);
 
   return {
     classTeacherIds: classIds,
@@ -208,7 +208,7 @@ async function loadTeacherDashboard(profileId: string, sessionToken: string, now
     enrollments: enrollRes.data ?? [],
     submittedIds,
     gradedIds,
-    chatActivityIds: [...chatActive]
+    mediaActivityIds: [...mediaActive.keys()]
   };
 }
 
@@ -292,7 +292,7 @@ export default async function TeacherPage({
 
   const submittedIds = new Set(data.submittedIds);
   const gradedIds = new Set(data.gradedIds);
-  const chatActive = new Set(data.chatActivityIds);
+  const mediaActive = new Set(data.mediaActivityIds);
 
   const activeAssignmentIds = new Set(activeRows.map((r) => r.id));
   // Classes with at least one active homework: only these contribute students
@@ -347,7 +347,7 @@ export default async function TeacherPage({
           closed_by: c.closed_by,
           hasGrade: gradedIds.has(c.id),
           hasSubmission: submittedIds.has(c.id),
-          hasStudentMessage: chatActive.has(c.id)
+          hasStudentMedia: mediaActive.has(c.id)
         })
       ),
       dueAt: a.due_at,

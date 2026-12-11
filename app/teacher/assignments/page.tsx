@@ -8,7 +8,7 @@ import { AppNav } from "@/components/app-nav";
 import { Badge } from "@/components/ui/badge";
 import { BackButton } from "@/components/back-button";
 import { ClipboardList, FileText, ChevronUp } from "lucide-react";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { fetchStudentMediaSubmissions } from "@/lib/assignment-activity";
 import {
   homeworkStudentStatuses,
   statusTotals,
@@ -137,18 +137,18 @@ async function loadTeacherAssignments(
   }
 
   // A conversation that already has a grade or a submission counts as activity
-  // whatever its messages say, so `hasStudentMessage` cannot change its status.
+  // whatever its media says, so `hasStudentMedia` cannot change its status.
   // Conversations of students who are no longer enrolled are skipped by
-  // `homeworkStudentStatuses` anyway, so their messages cannot change a count
-  // either. What remains is exactly the set whose messages decide the outcome.
-  const needsMessageScan = conversations
+  // `homeworkStudentStatuses` anyway, so their media cannot change a count
+  // either. What remains is exactly the set whose media decides the outcome.
+  const needsMediaScan = conversations
     .filter((c) => !submittedIds.has(c.id) && !gradedIds.has(c.id))
     .filter((c) => {
       const classId = classByAssignment.get(c.assignment_id);
       return Boolean(classId && enrolledByClass.get(classId)?.has(c.student_id));
     })
     .map((c) => c.id);
-  const chatActive = await fetchStudentChatActivity(admin, needsMessageScan);
+  const mediaActive = await fetchStudentMediaSubmissions(admin, needsMediaScan);
 
   return {
     rows,
@@ -156,7 +156,7 @@ async function loadTeacherAssignments(
     enrollments: (enrollRes.data ?? []) as unknown as { class_id: string; student_id: string }[],
     submittedIds: [...submittedIds],
     gradedIds: [...gradedIds],
-    chatActivityIds: [...chatActive]
+    mediaActivityIds: [...mediaActive.keys()]
   };
 }
 
@@ -173,9 +173,9 @@ export default async function TeacherAssignmentsPage({
   const activeRequested = status !== undefined && isTeacherStatusKey(status);
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
-  const { rows, conversations, enrollments, submittedIds, gradedIds, chatActivityIds } =
+  const { rows, conversations, enrollments, submittedIds, gradedIds, mediaActivityIds } =
     await loadTeacherAssignments(profile.id, accessToken, activeRequested, nowMs);
-  const chatActive = new Set(chatActivityIds);
+  const mediaActive = new Set(mediaActivityIds);
   const submitted = new Set(submittedIds);
   const graded = new Set(gradedIds);
 
@@ -206,7 +206,7 @@ export default async function TeacherAssignmentsPage({
         closed_by: c.closed_by,
         hasGrade: graded.has(c.id),
         hasSubmission: submitted.has(c.id),
-        hasStudentMessage: chatActive.has(c.id)
+        hasStudentMedia: mediaActive.has(c.id)
       })),
       dueAt: a.due_at ?? null,
       nowMs

@@ -2,8 +2,8 @@ import { cacheLife, cacheTag } from "next/cache";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { fetchAll } from "@/lib/supabase/fetch-all";
 import {
-  conversationIdsNeedingMessageScan,
-  fetchStudentChatActivity
+  conversationIdsNeedingMediaScan,
+  fetchStudentMediaSubmissions
 } from "@/lib/assignment-activity";
 
 export type RosterConversationRow = {
@@ -72,9 +72,9 @@ export async function loadTeacherAssignmentRoster(
       : Promise.resolve({ data: [] })
   ]);
 
-  const needsMessageScan = conversationIdsNeedingMessageScan(convRows);
+  const needsMediaScan = conversationIdsNeedingMediaScan(convRows);
 
-  const chatActive = await fetchStudentChatActivity(supabase, needsMessageScan);
+  const mediaActivity = await fetchStudentMediaSubmissions(supabase, needsMediaScan);
   const submittedConversationIds = convRows
     .filter((r) => (r.submissions?.[0]?.count ?? 0) > 0)
     .map((r) => r.id);
@@ -87,6 +87,6 @@ export async function loadTeacherAssignmentRoster(
       student: { full_name: string; code: number } | null;
     }[],
     submittedConversationIds,
-    chatActivityIds: [...chatActive]
+    mediaActivityIds: [...mediaActivity.keys()]
   };
 }

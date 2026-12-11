@@ -87,9 +87,9 @@ describe("homeworkStudentStatuses", () => {
     const entries = homeworkStudentStatuses({
       enrolled: enrolledSet("s1", "s2", "s3", "s4"),
       conversations: [
-        conv({ id: "c1", student_id: "s1", hasStudentMessage: true }), // under_review
+        conv({ id: "c1", student_id: "s1", hasStudentMedia: true }), // under_review
         conv({ id: "c2", student_id: "s2", status: "closed", closed_by: "teacher" }), // completed
-        conv({ id: "c3", student_id: "s3", hasStudentMessage: true }) // under_review
+        conv({ id: "c3", student_id: "s3", hasStudentMedia: true }) // under_review
       ],
       dueAt: FUTURE,
       nowMs: NOW
@@ -110,7 +110,7 @@ describe("studentHasActivity / studentNeedsFollowUp", () => {
     const entries = homeworkStudentStatuses({
       enrolled: enrolledSet("s1", "s2", "s3", "s4"),
       conversations: [
-        conv({ id: "c1", student_id: "s1", hasStudentMessage: true }), // under_review
+        conv({ id: "c1", student_id: "s1", hasStudentMedia: true }), // under_review
         conv({ id: "c2", student_id: "s2", status: "closed", closed_by: "teacher" }), // completed
         conv({ id: "c3", student_id: "s3", hasGrade: true }) // graded
       ],

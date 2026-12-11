@@ -6,7 +6,7 @@ import { PageShell } from "@/components/page-shell";
 import { AppNav } from "@/components/app-nav";
 import { BarChart3 } from "lucide-react";
 import { BackButton } from "@/components/back-button";
-import { fetchStudentChatActivity } from "@/lib/assignment-activity";
+import { fetchStudentMediaSubmissions } from "@/lib/assignment-activity";
 import {
   homeworkStudentStatuses,
   statusTotals,
@@ -173,14 +173,14 @@ async function loadTeacherStatistics(profileId: string, sessionToken: string) {
     .filter((id) => scopedConversationIds.has(id));
 
   // A conversation with a grade or a submission is already "activity", so its
-  // messages cannot change its status. Only the remaining ids need the message
+  // media cannot change its status. Only the remaining ids need the media
   // scan, which is the largest read on this page.
   const classByAssignment = new Map(assignments.map((a) => [a.id, a.class_id ?? ""]));
   const enrolledSets = new Map(
     Object.entries(enrolledByClass).map(([classId, ids]) => [classId, new Set(ids)])
   );
   const alreadyActive = new Set([...submittedConversationIds, ...gradedConversationIds]);
-  const chatActive = await fetchStudentChatActivity(
+  const mediaActive = await fetchStudentMediaSubmissions(
     admin,
     conversations
       .filter((c) => !alreadyActive.has(c.id))
@@ -196,7 +196,7 @@ async function loadTeacherStatistics(profileId: string, sessionToken: string) {
     profiles,
     submittedIds: submittedConversationIds,
     gradedIds: gradedConversationIds,
-    chatActivityIds: [...chatActive]
+    mediaActivityIds: [...mediaActive.keys()]
   };
 }
 
@@ -209,7 +209,7 @@ export default async function TeacherStatisticsPage() {
 
   const submittedIds = new Set(data.submittedIds);
   const gradedIds = new Set(data.gradedIds);
-  const chatActive = new Set(data.chatActivityIds);
+  const mediaActive = new Set(data.mediaActivityIds);
 
   const enrolledByClass = new Map<string, ReadonlySet<string>>();
   for (const [classId, ids] of Object.entries(data.enrolledByClass)) {
@@ -246,7 +246,7 @@ export default async function TeacherStatisticsPage() {
           closed_by: c.closed_by,
           hasGrade: gradedIds.has(c.id),
           hasSubmission: submittedIds.has(c.id),
-          hasStudentMessage: chatActive.has(c.id)
+          hasStudentMedia: mediaActive.has(c.id)
         })
       ),
       dueAt: a.due_at,

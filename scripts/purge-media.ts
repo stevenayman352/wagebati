@@ -53,7 +53,7 @@ async function fetchAllMessages() {
     const { data, error } = await admin
       .from("messages")
       .select(
-        "id, conversation_id, sender_id, sender_role, kind, body, storage_path, file_name, mime_type, file_size, duration_seconds, created_at"
+        "id, conversation_id, sender_id, sender_role, kind, body, storage_path, file_name, mime_type, file_size, duration_seconds, deleted_at, deleted_from_storage_at, created_at"
       )
       .range(from, from + ROW_PAGE - 1);
     if (error) throw new Error(`messages page ${page}: ${error.message}`);
@@ -94,8 +94,19 @@ async function snapshotStatuses() {
   const graded = new Set((grades ?? []).map((g) => (g as { conversation_id: string }).conversation_id));
 
   const messages = await fetchAllMessages();
-  const messaged = new Set(
-    messages.filter((m) => m.sender_role === "student").map((m) => m.conversation_id as string)
+  // Only a student video or voice message is a homework submission; text and
+  // images are conversation and do not affect the status.
+  const mediaMessaged = new Set(
+    messages
+      .filter(
+        (m) =>
+          m.sender_role === "student" &&
+          (m.kind === "video" || m.kind === "voice") &&
+          Boolean(m.storage_path) &&
+          !m.deleted_at &&
+          !m.deleted_from_storage_at
+      )
+      .map((m) => m.conversation_id as string)
   );
 
   const nowMs = Date.now();
@@ -112,7 +123,7 @@ async function snapshotStatuses() {
       closedBy: c.closed_by,
       hasGrade: graded.has(c.id),
       hasSubmission: false,
-      hasStudentMessage: messaged.has(c.id),
+      hasStudentMedia: mediaMessaged.has(c.id),
       dueAt: c.assignment?.due_at ?? null,
       nowMs
     };

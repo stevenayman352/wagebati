@@ -8,8 +8,8 @@ import { requireSession } from "@/lib/auth";
 import { createSupabaseTokenClient } from "@/lib/supabase/server";
 import { NotificationGate } from "@/components/notification-gate";
 import {
-  conversationIdsNeedingMessageScan,
-  fetchStudentChatActivity
+  conversationIdsNeedingMediaScan,
+  fetchStudentMediaSubmissions
 } from "@/lib/assignment-activity";
 import { isAssignmentVisibleToStudent } from "@/lib/student-visibility";
 import {
@@ -87,24 +87,24 @@ async function loadStudentDashboard(studentId: string, sessionToken: string) {
   }
 
   // A row with a grade or a submission already counts as activity, so its
-  // messages cannot change its status; scan only the rest. On top of that, the
+  // media cannot change its status; scan only the rest. On top of that, the
   // page's visibility rule hides every assignment that is not published or
   // whose class the student is no longer in (the transferred-student backfill
-  // case) regardless of activity, so scanning messages for those rows cannot
+  // case) regardless of activity, so scanning media for those rows cannot
   // change anything either.
-  const needsMessageScan = conversationIdsNeedingMessageScan(
+  const needsMediaScan = conversationIdsNeedingMediaScan(
     rows,
     (r) => {
       const a = r.assignment;
       return a?.status === "published" && Boolean(joinedByClass[a.class_id ?? ""]);
     }
   );
-  const chatActive = await fetchStudentChatActivity(supabase, needsMessageScan);
+  const mediaActive = await fetchStudentMediaSubmissions(supabase, needsMediaScan);
 
   return {
     rows,
     joinedByClass,
-    chatActivityIds: [...chatActive]
+    mediaActivityIds: [...mediaActive.keys()]
   };
 }
 
@@ -152,7 +152,7 @@ export default async function StudentPage({
   }
 
   const data = await loadStudentDashboard(profile.id, accessToken);
-  const chatActive = new Set(data.chatActivityIds);
+  const mediaActive = new Set(data.mediaActivityIds);
 
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
@@ -175,7 +175,7 @@ export default async function StudentPage({
         hasActivity:
           (grade !== undefined && grade !== null) ||
           (r.submissions?.[0]?.count ?? 0) > 0 ||
-          chatActive.has(r.id)
+          mediaActive.has(r.id)
       });
     })
     .sort((a, b) => {
@@ -195,7 +195,7 @@ export default async function StudentPage({
         closedBy: r.closed_by,
         hasGrade: grade !== undefined && grade !== null,
         hasSubmission: (r.submissions?.[0]?.count ?? 0) > 0,
-        hasStudentMessage: chatActive.has(r.id),
+        hasStudentMedia: mediaActive.has(r.id),
         dueAt: r.assignment?.due_at ?? null,
         nowMs
       }) as StudentStatusKey

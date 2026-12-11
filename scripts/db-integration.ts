@@ -114,9 +114,17 @@ async function run() {
   check("no duplicate conversations after re-publish", (convsB ?? []).length === 2);
   check("re-publish to same status is allowed (idempotent)", !repub);
 
-  console.log("\nTest: published assignment is frozen");
-  const { error: editErr } = await admin.from("assignments").update({ title: "تعديل غير مسموح" }).eq("id", assn.id);
-  check("editing a published assignment is rejected", editErr !== null && /لا يمكن تعديله/.test(editErr.message ?? ""));
+  console.log("\nTest: published assignment field guard");
+  const { error: titleEditErr } = await admin
+    .from("assignments")
+    .update({ title: `حفظ ${tag} (معدّل)` })
+    .eq("id", assn.id);
+  check("editing a published assignment title is allowed", !titleEditErr, titleEditErr?.message);
+  const { error: maxGradeErr } = await admin.from("assignments").update({ max_grade: 30 }).eq("id", assn.id);
+  check(
+    "changing max_grade after publishing is rejected",
+    maxGradeErr !== null && /لا يمكن تعديل/.test(maxGradeErr.message ?? "")
+  );
 
   console.log("\nTest: enrollment creates conversations for published assignments");
   const lateStudent = await createUser(`${tag}-c@wajebaty.local`, "student", `طالب متأخر ${tag}`, `S${tag.slice(-6)}C`);
@@ -166,7 +174,7 @@ async function run() {
     .select("id")
     .eq("conversation_id", convA.id)
     .eq("type", "grade_recorded");
-  check("grade_recorded notification created", (gNotifs ?? []).length >= 1);
+  check("grade_recorded notifications are intentionally not created", (gNotifs ?? []).length === 0);
 
   console.log("\nTest: notification cancellation (closed conversations skip reminders)");
   const { error: closeErr } = await admin

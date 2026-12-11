@@ -1,4 +1,4 @@
-import { LayoutGrid, Users, GraduationCap, RefreshCw, Trash2, LifeBuoy, ArrowRightLeft, Table2, ClipboardList, BarChart3, Bell, History, type LucideIcon } from "lucide-react";
+import { LayoutGrid, Users, GraduationCap, RefreshCw, Trash2, LifeBuoy, ArrowRightLeft, Table2, ClipboardList, BarChart3, Bell, History, AlarmClock, type LucideIcon } from "lucide-react";
 
 /**
  * Single source for the admin menu. This array used to be copy-pasted into both
@@ -18,6 +18,7 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { href: "/admin/accounts", label: "الحسابات", icon: Users },
   { href: "/admin/classes", label: "الصفوف", icon: GraduationCap },
   { href: "/admin/grades", label: "سجل الدرجات", icon: Table2 },
+  { href: "/admin/late-corrections", label: "تصحيحات متأخرة", icon: AlarmClock },
   { href: "/admin/transfer", label: "نقل الصفوف", icon: ArrowRightLeft },
   { href: "/admin/reset-password", label: "تغيير كلمة مرور حساب", icon: RefreshCw },
   { href: "/admin/delete-assignment", label: "حذف واجب", icon: Trash2 },

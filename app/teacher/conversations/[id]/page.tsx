@@ -81,13 +81,21 @@ export default async function TeacherConversationPage({ params }: { params: Prom
 
   // eslint-disable-next-line react-hooks/purity
   const nowMs = Date.now();
+  const hasStudentMedia =
+    Boolean(roster?.mediaActivityIds.includes(conv.id)) ||
+    messages.some(
+      (m) =>
+        m.sender_role === "student" &&
+        (m.kind === "video" || m.kind === "voice") &&
+        Boolean(m.storage_path)
+    );
   const statusKey = computeAssignmentStatus({
     role: "teacher",
     status: conv.status,
     closedBy: conv.closed_by,
     hasGrade: grade !== null,
     hasSubmission: (conv.submissions?.[0]?.count ?? 0) > 0,
-    hasStudentMessage: messages.some((m) => m.sender_role === "student"),
+    hasStudentMedia,
     dueAt,
     nowMs
   }) as TeacherStatusKey;
@@ -97,7 +105,7 @@ export default async function TeacherConversationPage({ params }: { params: Prom
   if (roster) {
     const enrolled = new Set(roster.enrollments.map((e) => e.student_id));
     const hasSubmission = new Set(roster.submittedConversationIds);
-    const chatActive = new Set(roster.chatActivityIds);
+    const mediaActive = new Set(roster.mediaActivityIds);
     const entries = homeworkStudentStatuses({
       enrolled,
       conversations: roster.rows.map((r) => ({
@@ -107,7 +115,7 @@ export default async function TeacherConversationPage({ params }: { params: Prom
         closed_by: r.closed_by,
         hasGrade: r.grades?.grade !== undefined && r.grades?.grade !== null,
         hasSubmission: hasSubmission.has(r.id) || (r.submissions?.[0]?.count ?? 0) > 0,
-        hasStudentMessage: chatActive.has(r.id)
+        hasStudentMedia: mediaActive.has(r.id)
       })),
       dueAt: roster.assignment.due_at,
       nowMs

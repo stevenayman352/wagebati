@@ -45,7 +45,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
   const { id } = await params;
   const supabase = await createSupabaseServerClient();
 
-  const [conversationRes, submissionsRes, messagesRes, membershipsRes] = await Promise.all([
+  const [conversationRes, submissionsRes, messagesRes, mediaRes, membershipsRes] = await Promise.all([
     supabase
       .from("conversations")
       .select(
@@ -65,6 +65,19 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
       .eq("conversation_id", id)
       .order("created_at")
       .limit(1000),
+    // The loaded thread is capped at 1000 rows; a student's only video may be
+    // older than that, so ask the database whether any video/voice exists.
+    supabase
+      .from("messages")
+      .select("id")
+      .eq("conversation_id", id)
+      .eq("sender_role", "student")
+      .in("kind", ["video", "voice"])
+      .not("storage_path", "is", null)
+      .is("deleted_at", null)
+      .is("deleted_from_storage_at", null)
+      .limit(1)
+      .maybeSingle(),
     // The student's current class memberships: `created_at` is when they joined
     // a class, which decides whether homework published earlier is theirs.
     supabase.from("class_students").select("class_id, created_at").eq("student_id", profile.id)
@@ -147,14 +160,14 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
   for (const e of (membershipsRes.data ?? []) as { class_id: string; created_at: string }[]) {
     joinedByClass[e.class_id] = e.created_at;
   }
-  const hasStudentMessage = threadMessages.some((m) => m.sender_role === "student");
+  const hasStudentMedia = Boolean(mediaRes.data);
   const visible = isAssignmentVisibleToStudent({
     assignmentStatus: conv.assignment?.status ?? "",
     dueAt: conv.assignment?.due_at ?? null,
     publishedAt: conv.assignment?.published_at ?? null,
     createdAt: conv.assignment?.created_at ?? "",
     joinedAt: joinedByClass[conv.assignment?.class_id ?? ""] ?? null,
-    hasActivity: grade !== null || submissions.length > 0 || hasStudentMessage
+    hasActivity: grade !== null || submissions.length > 0 || hasStudentMedia
   });
   if (!visible) notFound();
 
@@ -168,7 +181,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
     closedBy: conv.closed_by,
     hasGrade: grade !== null,
     hasSubmission: submissions.length > 0,
-    hasStudentMessage,
+    hasStudentMedia,
     dueAt: conv.assignment?.due_at ?? null,
     nowMs
   }) as StudentStatusKey;
